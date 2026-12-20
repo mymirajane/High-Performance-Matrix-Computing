@@ -2,8 +2,14 @@ import java.awt.*;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import javax.swing.*;
 import javax.swing.border.TitledBorder;
 
@@ -46,9 +52,9 @@ public class MatrixLabFrame extends JFrame {
         JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 6));
         top.setBorder(BorderFactory.createEtchedBorder());
 
-        spinM = new JSpinner(new SpinnerNumberModel(3, 1, 500, 1));
-        spinK = new JSpinner(new SpinnerNumberModel(4, 1, 500, 1));
-        spinN = new JSpinner(new SpinnerNumberModel(3, 1, 500, 1));
+        spinM = new JSpinner(new SpinnerNumberModel(3, 1, 10000, 1));
+        spinK = new JSpinner(new SpinnerNumberModel(4, 1, 10000, 1));
+        spinN = new JSpinner(new SpinnerNumberModel(3, 1, 10000, 1));
 
         JButton btnResize = new JButton("Set Dimensions");
         btnResize.addActionListener(e -> {
@@ -63,7 +69,7 @@ public class MatrixLabFrame extends JFrame {
         comboAlgo = new JComboBox<>(new String[]{
             "Standard Reference",
             "Column Packing (Exact)",
-            "Signed Feature Hashing"
+            "Strassen"
         });
 
         sliderBudget = new JSlider(8, 16384, 128);
@@ -71,7 +77,7 @@ public class MatrixLabFrame extends JFrame {
         lblBudgetValue = new JLabel("128 B");
         sliderBudget.addChangeListener(e -> {
             lblBudgetValue.setText(sliderBudget.getValue() + " B");
-            if (!sliderBudget.getValueIsAdjusting()) {
+            if (!sliderBudget.getValueIsAdjusting() && sliderBudget.isEnabled()) {
                 runSingleExperiment(false);
             }
         });
@@ -239,7 +245,7 @@ public class MatrixLabFrame extends JFrame {
     }
 
     private void syncInputsFromUI() {
-        if (isHeatmapMode) return; // Dữ liệu đã nằm sẵn trong currentA, currentB
+        if (isHeatmapMode) return;
         for (int i = 0; i < fieldsA.length; i++) {
             for (int j = 0; j < fieldsA[0].length; j++) {
                 try {
@@ -286,7 +292,7 @@ public class MatrixLabFrame extends JFrame {
         if (isHeatmapMode) {
             heatmapA.setHighlightRegion(r0, r1, 0, currentA.cols, new Color(255, 193, 7, 130));
             heatmapB.setHighlightRegion(0, currentB.rows, c0, c1, new Color(13, 110, 253, 130));
-            heatmapC.setHighlightRegion(r0, r1, c0, c1, new Color(25, 135, 84, 150));
+            heatmapC.setHighlightRegion(r0, r1, c0, c1, new Color(25, 135, 84, 150), statusText);
         } else {
             clearHighlights();
             for (int r = r0; r < r1 && r < fieldsA.length; r++)
@@ -302,34 +308,61 @@ public class MatrixLabFrame extends JFrame {
     private void runSingleExperiment(boolean animate) {
         try {
             syncInputsFromUI();
-            String algo = (String) comboAlgo.getSelectedItem();
-            long budget = sliderBudget.getValue();
-            long ops = (long) currentA.rows * currentA.cols * currentB.cols;
-            boolean recordTrace = ops <= 5000;
+            final MatrixAlgo.DenseMatrix matA = currentA;
+            final MatrixAlgo.DenseMatrix matB = currentB;
+            final String algo = (String) comboAlgo.getSelectedItem();
+            final long budget = sliderBudget.getValue();
+            final long ops = (long) matA.rows * matA.cols * matB.cols;
+            final boolean recordTrace = ops <= 5000;
 
-            List<Object[]> steps = new ArrayList<>();
-            MatrixAlgo.ProgressListener listener = animate
-                    ? (r0, r1, c0, c1, note) -> steps.add(new Object[]{r0, r1, c0, c1, note})
-                    : null;
+            setControlsEnabled(false);
+            lblStepStatus.setText("Running " + algo + "...");
 
-            MatrixAlgo.RunResult res = MatrixAlgo.runExperiment(
-                    algo, currentA, currentB, budget, 42L, recordTrace, listener);
+            new SwingWorker<ExperimentPayload, Void>() {
+                @Override
+                protected ExperimentPayload doInBackground() {
+                    List<Object[]> steps = new ArrayList<>();
+                    MatrixAlgo.ProgressListener listener = animate
+                            ? (r0, r1, c0, c1, note) -> steps.add(new Object[]{r0, r1, c0, c1, note})
+                            : null;
 
-            writeMatrixC(res.C);
-            txtTrace.setText(recordTrace
-                    ? res.trace
-                    : "[Trace suppressed for large matrix (" + ops + " ops) to preserve accurate runtime measurement]");
-            txtTrace.setCaretPosition(0);
+                    MatrixAlgo.RunResult res = MatrixAlgo.runExperiment(
+                            algo, matA, matB, budget, 42L, recordTrace, listener);
+                    return new ExperimentPayload(res, steps);
+                }
 
-            lblMetrics.setText(String.format(
-                    "Measured Evidence [%s] — Runtime: %,d ns | Scratch Bytes: %d / %d B | Numerical Error: %.3e",
-                    res.algoName, res.runtimeNanos, res.scratchBytes, res.budgetBytes, res.numericalError));
-            chartPanel.updateResult(res);
+                @Override
+                protected void done() {
+                    try {
+                        ExperimentPayload payload = get();
+                        MatrixAlgo.RunResult res = payload.result;
 
-            if (animate && !steps.isEmpty()) {
-                playAnimation(steps);
-            }
+                        writeMatrixC(res.C);
+                        txtTrace.setText(recordTrace
+                                ? res.trace
+                                : "[Trace suppressed for large matrix (" + ops + " ops) to preserve accurate runtime measurement]");
+                        txtTrace.setCaretPosition(0);
+
+                        lblMetrics.setText(String.format(
+                                "Measured Evidence [%s] — Runtime: %,d ns | Scratch Bytes: %d / %d B | Numerical Error: %.3e",
+                                res.algoName, res.runtimeNanos, res.scratchBytes, res.budgetBytes, res.numericalError));
+                        chartPanel.updateResult(res);
+
+                        if (animate && !payload.steps.isEmpty()) {
+                            playAnimation(payload.steps);
+                        } else {
+                            lblStepStatus.setText("Completed " + res.algoName + ".");
+                        }
+                    } catch (Exception ex) {
+                        JOptionPane.showMessageDialog(
+                                MatrixLabFrame.this, ex.getMessage(), "Execution Error", JOptionPane.ERROR_MESSAGE);
+                    } finally {
+                        setControlsEnabled(true);
+                    }
+                }
+            }.execute();
         } catch (Exception ex) {
+            setControlsEnabled(true);
             JOptionPane.showMessageDialog(this, ex.getMessage(), "Input Error", JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -337,33 +370,106 @@ public class MatrixLabFrame extends JFrame {
     private void compareAllAlgorithms() {
         try {
             syncInputsFromUI();
-            long budget = sliderBudget.getValue();
-            long ops = (long) currentA.rows * currentA.cols * currentB.cols;
-            boolean recordTrace = ops <= 5000;
+            final MatrixAlgo.DenseMatrix matA = currentA;
+            final MatrixAlgo.DenseMatrix matB = currentB;
+            final long budget = sliderBudget.getValue();
+            final String selectedAlgo = (String) comboAlgo.getSelectedItem();
+            final long ops = (long) matA.rows * matA.cols * matB.cols;
+            final boolean recordTrace = ops <= 5000;
 
-            String[] algos = {"Standard Reference", "Column Packing (Exact)", "Signed Feature Hashing"};
-            StringBuilder summaryTrace = new StringBuilder();
+            final String[] algos = {"Standard Reference", "Column Packing (Exact)", "Strassen"};
 
-            for (String algo : algos) {
-                MatrixAlgo.RunResult res = MatrixAlgo.runExperiment(
-                        algo, currentA, currentB, budget, 42L, recordTrace, null);
-                chartPanel.updateResult(res);
-                if (recordTrace) {
-                    summaryTrace.append("=== ").append(algo).append(" ===\n").append(res.trace).append("\n");
+            setControlsEnabled(false);
+            lblStepStatus.setText("Running all 3 algorithms in parallel...");
+
+            new SwingWorker<Map<String, MatrixAlgo.RunResult>, Void>() {
+                @Override
+                protected Map<String, MatrixAlgo.RunResult> doInBackground() throws Exception {
+                    ExecutorService pool = Executors.newFixedThreadPool(algos.length);
+                    Map<String, Future<MatrixAlgo.RunResult>> futures = new LinkedHashMap<>();
+                    try {
+                        for (String algo : algos) {
+                            Callable<MatrixAlgo.RunResult> task = () ->
+                                    MatrixAlgo.runExperiment(algo, matA, matB, budget, 42L, recordTrace, null);
+                            futures.put(algo, pool.submit(task));
+                        }
+
+                        Map<String, MatrixAlgo.RunResult> results = new LinkedHashMap<>();
+                        for (Map.Entry<String, Future<MatrixAlgo.RunResult>> entry : futures.entrySet()) {
+                            results.put(entry.getKey(), entry.getValue().get());
+                        }
+                        return results;
+                    } catch (InterruptedException ex) {
+                        pool.shutdownNow();
+                        Thread.currentThread().interrupt();
+                        throw ex;
+                    } catch (Exception ex) {
+                        pool.shutdownNow();
+                        throw ex;
+                    } finally {
+                        pool.shutdown();
+                    }
                 }
-                if (algo.equals(comboAlgo.getSelectedItem())) {
-                    writeMatrixC(res.C);
-                    lblMetrics.setText(String.format(
-                            "Measured Evidence [%s] — Runtime: %,d ns | Scratch Bytes: %d / %d B | Numerical Error: %.3e",
-                            res.algoName, res.runtimeNanos, res.scratchBytes, res.budgetBytes, res.numericalError));
+
+                @Override
+                protected void done() {
+                    try {
+                        Map<String, MatrixAlgo.RunResult> results = get();
+                        StringBuilder summaryTrace = new StringBuilder();
+
+                        for (Map.Entry<String, MatrixAlgo.RunResult> entry : results.entrySet()) {
+                            String algo = entry.getKey();
+                            MatrixAlgo.RunResult res = entry.getValue();
+                            chartPanel.updateResult(res);
+
+                            if (recordTrace) {
+                                summaryTrace.append("=== ").append(algo).append(" ===\n")
+                                        .append(res.trace).append("\n");
+                            }
+
+                            if (algo.equals(selectedAlgo)) {
+                                writeMatrixC(res.C);
+                                lblMetrics.setText(String.format(
+                                        "Measured Evidence [%s] — Runtime: %,d ns | Scratch Bytes: %d / %d B | Numerical Error: %.3e",
+                                        res.algoName, res.runtimeNanos, res.scratchBytes, res.budgetBytes, res.numericalError));
+                            }
+                        }
+
+                        txtTrace.setText(recordTrace
+                                ? summaryTrace.toString()
+                                : "[Trace suppressed for large matrix (" + ops + " ops) to preserve accurate runtime measurement]");
+                        txtTrace.setCaretPosition(0);
+                        lblStepStatus.setText("Parallel comparison completed for all 3 algorithms.");
+                    } catch (Exception ex) {
+                        JOptionPane.showMessageDialog(
+                                MatrixLabFrame.this, ex.getMessage(), "Execution Error", JOptionPane.ERROR_MESSAGE);
+                    } finally {
+                        setControlsEnabled(true);
+                    }
                 }
-            }
-            txtTrace.setText(recordTrace
-                    ? summaryTrace.toString()
-                    : "[Trace suppressed for large matrix (" + ops + " ops) to preserve accurate runtime measurement]");
-            txtTrace.setCaretPosition(0);
+            }.execute();
         } catch (Exception ex) {
+            setControlsEnabled(true);
             JOptionPane.showMessageDialog(this, ex.getMessage(), "Input Error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void setControlsEnabled(boolean enabled) {
+        spinM.setEnabled(enabled);
+        spinK.setEnabled(enabled);
+        spinN.setEnabled(enabled);
+        comboAlgo.setEnabled(enabled);
+        sliderBudget.setEnabled(enabled);
+        setButtonsEnabledRecursive(getContentPane(), enabled);
+    }
+
+    private void setButtonsEnabledRecursive(Container container, boolean enabled) {
+        for (Component c : container.getComponents()) {
+            if (c instanceof JButton) {
+                c.setEnabled(enabled);
+            } else if (c instanceof Container) {
+                setButtonsEnabledRecursive((Container) c, enabled);
+            }
         }
     }
 
@@ -384,5 +490,14 @@ public class MatrixLabFrame extends JFrame {
         });
         timer.start();
     }
-}
 
+    private static final class ExperimentPayload {
+        final MatrixAlgo.RunResult result;
+        final List<Object[]> steps;
+
+        ExperimentPayload(MatrixAlgo.RunResult result, List<Object[]> steps) {
+            this.result = result;
+            this.steps = steps;
+        }
+    }
+}

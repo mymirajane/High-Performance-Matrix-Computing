@@ -5,13 +5,14 @@ import java.awt.image.BufferedImage;
 import javax.swing.*;
 
 public class MatrixHeatmapPanel extends JPanel {
-    private MatrixAlgo.DenseMatrix matrix;
-    private BufferedImage cachedImage;
+    private volatile MatrixAlgo.DenseMatrix matrix;
+    private volatile BufferedImage cachedImage;
 
     // Vùng đang được tính toán (Active Region Highlight)
     private int hlRowStart = -1, hlRowEnd = -1;
     private int hlColStart = -1, hlColEnd = -1;
     private Color hlColor = new Color(255, 215, 0, 110); // Vàng bán trong suốt
+    private String statusNote = "";
 
     // Tọa độ ô đang trỏ chuột
     private int hoverRow = -1, hoverCol = -1;
@@ -38,8 +39,11 @@ public class MatrixHeatmapPanel extends JPanel {
 
             @Override
             public void mouseClicked(MouseEvent e) {
-                if (matrix != null && hoverRow >= 0 && hoverCol >= 0 && clickListener != null) {
-                    clickListener.onCellClicked(hoverRow, hoverCol, matrix.get(hoverRow, hoverCol));
+                MatrixAlgo.DenseMatrix mat = matrix;
+                if (mat != null && hoverRow >= 0 && hoverCol >= 0
+                        && hoverRow < mat.rows && hoverCol < mat.cols
+                        && clickListener != null) {
+                    clickListener.onCellClicked(hoverRow, hoverCol, mat.get(hoverRow, hoverCol));
                 }
             }
         };
@@ -54,44 +58,68 @@ public class MatrixHeatmapPanel extends JPanel {
     public void setMatrix(MatrixAlgo.DenseMatrix mat) {
         this.matrix = mat;
         rebuildHeatmapImage();
+        clearHighlight();
+        hoverRow = -1;
+        hoverCol = -1;
         repaint();
     }
 
     public void setHighlightRegion(int r0, int r1, int c0, int c1, Color color) {
-        this.hlRowStart = r0;
-        this.hlRowEnd = r1;
-        this.hlColStart = c0;
-        this.hlColEnd = c1;
+        setHighlightRegion(r0, r1, c0, c1, color, null);
+    }
+
+    public void setHighlightRegion(int r0, int r1, int c0, int c1, Color color, String note) {
+        MatrixAlgo.DenseMatrix mat = matrix;
+        if (mat == null) {
+            clearHighlight();
+            return;
+        }
+        this.hlRowStart = Math.max(0, Math.min(mat.rows, r0));
+        this.hlRowEnd = Math.max(this.hlRowStart, Math.min(mat.rows, r1));
+        this.hlColStart = Math.max(0, Math.min(mat.cols, c0));
+        this.hlColEnd = Math.max(this.hlColStart, Math.min(mat.cols, c1));
         if (color != null) this.hlColor = color;
+        if (note != null) this.statusNote = note;
         repaint();
     }
 
     public void clearHighlight() {
         this.hlRowStart = -1;
+        this.hlRowEnd = -1;
+        this.hlColStart = -1;
+        this.hlColEnd = -1;
+        this.statusNote = "";
         repaint();
     }
 
     // Vẽ trước ra BufferedImage kích thước (cols x rows) để render siêu nhanh
     private void rebuildHeatmapImage() {
-        if (matrix == null) {
+        MatrixAlgo.DenseMatrix mat = matrix;
+        if (mat == null) {
             cachedImage = null;
             return;
         }
-        int rows = matrix.rows, cols = matrix.cols;
-        cachedImage = new BufferedImage(cols, rows, BufferedImage.TYPE_INT_RGB);
+        int rows = mat.rows, cols = mat.cols;
+        BufferedImage img = new BufferedImage(cols, rows, BufferedImage.TYPE_INT_RGB);
 
-        double maxAbs = 1e-9;
-        for (double v : matrix.data) {
-            double abs = Math.abs(v);
-            if (abs > maxAbs) maxAbs = abs;
-        }
-
-        for (int r = 0; r < rows; r++) {
-            for (int c = 0; c < cols; c++) {
-                double norm = matrix.get(r, c) / maxAbs; // [-1.0, 1.0]
-                cachedImage.setRGB(c, r, mapValueToRGB(norm));
+        double maxAbs = 0.0;
+        for (double v : mat.data) {
+            if (Double.isFinite(v)) {
+                double abs = Math.abs(v);
+                if (abs > maxAbs) maxAbs = abs;
             }
         }
+        if (maxAbs == 0.0) maxAbs = 1e-9;
+
+        for (int r = 0; r < rows; r++) {
+            int rowOffset = r * cols;
+            for (int c = 0; c < cols; c++) {
+                double v = mat.data[rowOffset + c];
+                int rgb = Double.isFinite(v) ? mapValueToRGB(v / maxAbs) : 0x808080;
+                img.setRGB(c, r, rgb);
+            }
+        }
+        cachedImage = img;
     }
 
     // Ánh xạ giá trị chuẩn hóa [-1..1] -> Xanh dương (âm) - Trắng (0) - Đỏ (dương)
@@ -111,32 +139,33 @@ public class MatrixHeatmapPanel extends JPanel {
         return (r << 16) | (g << 8) | b;
     }
 
-    private Rectangle getPlotBounds() {
+    private Rectangle getPlotBounds(MatrixAlgo.DenseMatrix mat) {
         int pad = 12;
+        int footerH = 26;
         int availW = Math.max(10, getWidth() - 2 * pad);
-        int availH = Math.max(10, getHeight() - 34);
-        if (matrix == null) return new Rectangle(pad, pad, availW, availH);
+        int availH = Math.max(10, getHeight() - pad - footerH);
+        if (mat == null) return new Rectangle(pad, pad, availW, availH);
 
-        // Giữ tỷ lệ khung hình gần vuông/theo tỷ lệ rows:cols
-        double scale = Math.min((double) availW / matrix.cols, (double) availH / matrix.rows);
-        int drawW = Math.max(1, (int) (matrix.cols * scale));
-        int drawH = Math.max(1, (int) (matrix.rows * scale));
+        double scale = Math.min((double) availW / mat.cols, (double) availH / mat.rows);
+        int drawW = Math.max(1, (int) (mat.cols * scale));
+        int drawH = Math.max(1, (int) (mat.rows * scale));
         int x0 = pad + (availW - drawW) / 2;
         int y0 = pad + (availH - drawH) / 2;
         return new Rectangle(x0, y0, drawW, drawH);
     }
 
     private void updateHover(int mx, int my) {
-        if (matrix == null) return;
-        Rectangle box = getPlotBounds();
+        MatrixAlgo.DenseMatrix mat = matrix;
+        if (mat == null) return;
+        Rectangle box = getPlotBounds(mat);
         if (!box.contains(mx, my)) {
             hoverRow = -1;
             hoverCol = -1;
         } else {
-            hoverCol = (int) (((double) (mx - box.x) / box.width) * matrix.cols);
-            hoverRow = (int) (((double) (my - box.y) / box.height) * matrix.rows);
-            hoverCol = Math.min(matrix.cols - 1, Math.max(0, hoverCol));
-            hoverRow = Math.min(matrix.rows - 1, Math.max(0, hoverRow));
+            hoverCol = (int) (((double) (mx - box.x) / box.width) * mat.cols);
+            hoverRow = (int) (((double) (my - box.y) / box.height) * mat.rows);
+            hoverCol = Math.min(mat.cols - 1, Math.max(0, hoverCol));
+            hoverRow = Math.min(mat.rows - 1, Math.max(0, hoverRow));
         }
         repaint();
     }
@@ -144,22 +173,23 @@ public class MatrixHeatmapPanel extends JPanel {
     @Override
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
-        if (matrix == null || cachedImage == null) return;
+        MatrixAlgo.DenseMatrix mat = matrix;
+        BufferedImage img = cachedImage;
+        if (mat == null || img == null) return;
 
         Graphics2D g2 = (Graphics2D) g;
-        // Tắt nội suy mờ để từng ô ma trận sắc nét như pixel art
         g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
 
-        Rectangle box = getPlotBounds();
-        g2.drawImage(cachedImage, box.x, box.y, box.width, box.height, null);
+        Rectangle box = getPlotBounds(mat);
+        g2.drawImage(img, box.x, box.y, box.width, box.height, null);
         g2.setColor(Color.GRAY);
         g2.drawRect(box.x, box.y, box.width, box.height);
 
-        double cellW = (double) box.width / matrix.cols;
-        double cellH = (double) box.height / matrix.rows;
+        double cellW = (double) box.width / mat.cols;
+        double cellH = (double) box.height / mat.rows;
 
         // 1. Vẽ vùng đang tính toán (Active Region Highlight)
-        if (hlRowStart >= 0 && hlColStart >= 0) {
+        if (hlRowStart >= 0 && hlColStart >= 0 && hlRowEnd > hlRowStart && hlColEnd > hlColStart) {
             int hx = box.x + (int) Math.round(hlColStart * cellW);
             int hy = box.y + (int) Math.round(hlRowStart * cellH);
             int hw = Math.max(2, (int) Math.round((hlColEnd - hlColStart) * cellW));
@@ -171,8 +201,9 @@ public class MatrixHeatmapPanel extends JPanel {
             g2.drawRect(hx, hy, hw, hh);
         }
 
-        // 2. Vẽ khung trỏ chuột và tooltip giá trị tại thanh đáy
-        if (hoverRow >= 0 && hoverCol >= 0) {
+        // 2. Vẽ khung trỏ chuột và thông tin tại thanh đáy
+        int footerY = Math.max(14, getHeight() - 6);
+        if (hoverRow >= 0 && hoverCol >= 0 && hoverRow < mat.rows && hoverCol < mat.cols) {
             int cx = box.x + (int) Math.round(hoverCol * cellW);
             int cy = box.y + (int) Math.round(hoverRow * cellH);
             int cw = Math.max(2, (int) Math.ceil(cellW));
@@ -182,12 +213,15 @@ public class MatrixHeatmapPanel extends JPanel {
             g2.drawRect(cx, cy, cw, ch);
 
             g2.setFont(new Font("Monospaced", Font.BOLD, 11));
-            String info = String.format("[%d, %d] = %.4f", hoverRow, hoverCol, matrix.get(hoverRow, hoverCol));
-            g2.drawString(info, box.x, getHeight() - 6);
+            String info = String.format("[%d, %d] = %.4f (%dx%d)",
+                    hoverRow, hoverCol, mat.get(hoverRow, hoverCol), mat.rows, mat.cols);
+            g2.drawString(info, 12, footerY);
         } else {
             g2.setColor(Color.DARK_GRAY);
             g2.setFont(new Font("SansSerif", Font.PLAIN, 11));
-            g2.drawString("Blue: < 0 | White: 0 | Red: > 0 (Hover cell to inspect)", box.x, getHeight() - 6);
+            String base = String.format("Blue: < 0 | White: 0 | Red: > 0 | %dx%d", mat.rows, mat.cols);
+            String text = (statusNote == null || statusNote.isEmpty()) ? base : base + " | " + statusNote;
+            g2.drawString(text, 12, footerY);
         }
     }
 }

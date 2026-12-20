@@ -1,6 +1,7 @@
-import java.util.Random;
 
 public class MatrixAlgo {
+
+    private static final int STRASSEN_LEAF_THRESHOLD = 64;
 
     public static final class DenseMatrix {
         public final int rows;
@@ -35,8 +36,8 @@ public class MatrixAlgo {
         public final String trace;
 
         public RunResult(String algoName, DenseMatrix C, long runtimeNanos,
-                               long scratchBytes, long budgetBytes,
-                               double numericalError, String trace) {
+                         long scratchBytes, long budgetBytes,
+                         double numericalError, String trace) {
             this.algoName = algoName;
             this.C = C;
             this.runtimeNanos = runtimeNanos;
@@ -65,16 +66,13 @@ public class MatrixAlgo {
                 C = columnPackMultiply(A, B, scratchBudgetBytes, recordTrace ? trace : null, listener);
                 break;
 
-            case "Signed Feature Hashing":
-                // Tính số buckets tối đa nằm trong ngân sách bộ nhớ:
-                // Scratch = (m*r + r*n)*8 + k*(4 + 1) <= budget
-                long fixedOverhead = (long) A.cols * (Integer.BYTES + Byte.BYTES);
-                long perBucketBytes = (long) (A.rows + B.cols) * Double.BYTES;
-                int maxBuckets = (int) Math.max(1, (scratchBudgetBytes - fixedOverhead) / Math.max(1, perBucketBytes));
-                int r = Math.min(A.cols, maxBuckets);
-                scratchBytes = fixedOverhead + (long) r * perBucketBytes;
-                C = signedHashMultiply(A, B, r, seed, recordTrace ? trace : null, listener);
+            case "Strassen":
+            case "Strassen (Exact)": {
+                int paddedSize = nextPowerOfTwo(Math.max(A.rows, Math.max(A.cols, B.cols)));
+                scratchBytes = estimateStrassenScratchBytes(A.rows, A.cols, B.cols, paddedSize);
+                C = strassenMultiply(A, B, STRASSEN_LEAF_THRESHOLD, recordTrace ? trace : null, listener);
                 break;
+            }
 
             default: // "Standard Reference"
                 scratchBytes = 0L;
@@ -93,6 +91,20 @@ public class MatrixAlgo {
 
         return new RunResult(algoType, C, runtimeNanos, scratchBytes,
                 scratchBudgetBytes, maxErr, trace.toString());
+    }
+
+    private static int nextPowerOfTwo(int x) {
+        int n = 1;
+        while (n < x) {
+            n <<= 1;
+        }
+        return n;
+    }
+
+    private static long estimateStrassenScratchBytes(int m, int k, int n, int paddedSize) {
+        long paddedBuffers = 2L * paddedSize * paddedSize * Double.BYTES;
+        long resultBuffer = (long) m * n * Double.BYTES;
+        return paddedBuffers + resultBuffer;
     }
 
     private static long computePackingScratchBytes(int k, int n, long budget) {
@@ -154,7 +166,6 @@ public class MatrixAlgo {
             }
             for (int j0 = 0; j0 < n; j0 += w) {
                 int panelCols = Math.min(w, n - j0);
-                // Pack panelCols columns of B contiguously
                 for (int c = 0; c < panelCols; c++) {
                     int dstBase = c * k;
                     int srcCol = j0 + c;
@@ -165,7 +176,6 @@ public class MatrixAlgo {
                 if (trace != null) {
                     trace.append(String.format("  Packed B cols [%d..%d) into contiguous buffer\n", j0, j0 + panelCols));
                 }
-                // Multiply all rows of A against the packed panel
                 for (int i = 0; i < m; i++) {
                     int aRow = i * k;
                     int cRow = i * n;
@@ -184,7 +194,6 @@ public class MatrixAlgo {
                 }
             }
         } else {
-            // Tight-budget fallback: pack partial chunks of length bk
             int bk = (int) Math.max(1, scratchBudgetBytes / Double.BYTES);
             double[] chunkB = new double[bk];
             if (trace != null) {
@@ -219,44 +228,118 @@ public class MatrixAlgo {
         return C;
     }
 
-    public static DenseMatrix signedHashMultiply(
-            DenseMatrix A, DenseMatrix B, int buckets, long seed,
+    public static DenseMatrix strassenMultiply(
+            DenseMatrix A, DenseMatrix B, int leafThreshold,
             StringBuilder trace, ProgressListener listener) {
         if (A.cols != B.rows) {
-            throw new IllegalArgumentException("Incompatible matrix shapes.");
-        }
-        int m = A.rows, k = A.cols, n = B.cols;
-        int r = Math.max(1, Math.min(buckets, k));
-        int[] h = new int[k];
-        byte[] s = new byte[k];
-        Random rng = new Random(seed);
-        for (int t = 0; t < k; t++) {
-            h[t] = rng.nextInt(r);
-            s[t] = rng.nextBoolean() ? (byte) 1 : (byte) -1;
-        }
-        if (trace != null) {
-            trace.append(String.format("[Signed Hashing] Compressed k=%d -> r=%d buckets (seed=%d)\n", k, r, seed));
-            for (int t = 0; t < k; t++) {
-                trace.append(String.format("  dim t=%d -> bucket h=%d, sign=%+d\n", t, h[t], s[t]));
-            }
+            throw new IllegalArgumentException(
+                "Incompatible shapes: A is " + A.rows + "x" + A.cols +
+                " but B is " + B.rows + "x" + B.cols);
         }
 
-        // Scratch arrays: Ah (m x r) and Bh (r x n)
-        DenseMatrix Ah = new DenseMatrix(m, r);
-        DenseMatrix Bh = new DenseMatrix(r, n);
-        for (int i = 0; i < m; i++) {
-            int aRow = i * k, ahRow = i * r;
-            for (int t = 0; t < k; t++) {
-                Ah.data[ahRow + h[t]] += s[t] * A.data[aRow + t];
-            }
+        int m = A.rows, k = A.cols, n = B.cols;
+        int paddedSize = nextPowerOfTwo(Math.max(m, Math.max(k, n)));
+
+        if (trace != null) {
+            trace.append(String.format(
+                "[Strassen] Input A(%dx%d) * B(%dx%d) -> Zero-padded to %dx%d (leaf=%d)\n",
+                m, k, k, n, paddedSize, paddedSize, leafThreshold));
         }
-        for (int t = 0; t < k; t++) {
-            int bRow = t * n, bhRow = h[t] * n;
-            int sign = s[t];
-            for (int j = 0; j < n; j++) {
-                Bh.data[bhRow + j] += sign * B.data[bRow + j];
-            }
+
+        DenseMatrix paddedA = padToSquare(A, paddedSize);
+        DenseMatrix paddedB = padToSquare(B, paddedSize);
+        DenseMatrix paddedC = strassenRecursive(paddedA, paddedB, Math.max(1, leafThreshold));
+
+        DenseMatrix C = cropMatrix(paddedC, m, n);
+        if (listener != null) {
+            listener.onStep(0, m, 0, n, String.format("Strassen: cropped %dx%d from %dx%d", m, n, paddedSize, paddedSize));
         }
-        return referenceMultiply(Ah, Bh, trace, listener);
+        return C;
+    }
+
+    private static DenseMatrix strassenRecursive(DenseMatrix A, DenseMatrix B, int leafThreshold) {
+        int n = A.rows;
+        if (n <= leafThreshold) {
+            return referenceMultiply(A, B, null, null);
+        }
+
+        int half = n / 2;
+
+        DenseMatrix A11 = extractBlock(A, 0, 0, half);
+        DenseMatrix A12 = extractBlock(A, 0, half, half);
+        DenseMatrix A21 = extractBlock(A, half, 0, half);
+        DenseMatrix A22 = extractBlock(A, half, half, half);
+
+        DenseMatrix B11 = extractBlock(B, 0, 0, half);
+        DenseMatrix B12 = extractBlock(B, 0, half, half);
+        DenseMatrix B21 = extractBlock(B, half, 0, half);
+        DenseMatrix B22 = extractBlock(B, half, half, half);
+
+        DenseMatrix M1 = strassenRecursive(add(A11, A22), add(B11, B22), leafThreshold);
+        DenseMatrix M2 = strassenRecursive(add(A21, A22), B11, leafThreshold);
+        DenseMatrix M3 = strassenRecursive(A11, sub(B12, B22), leafThreshold);
+        DenseMatrix M4 = strassenRecursive(A22, sub(B21, B11), leafThreshold);
+        DenseMatrix M5 = strassenRecursive(add(A11, A12), B22, leafThreshold);
+        DenseMatrix M6 = strassenRecursive(sub(A21, A11), add(B11, B12), leafThreshold);
+        DenseMatrix M7 = strassenRecursive(sub(A12, A22), add(B21, B22), leafThreshold);
+
+        DenseMatrix C11 = add(sub(add(M1, M4), M5), M7);
+        DenseMatrix C12 = add(M3, M5);
+        DenseMatrix C21 = add(M2, M4);
+        DenseMatrix C22 = add(sub(add(M1, M3), M2), M6);
+
+        DenseMatrix C = new DenseMatrix(n, n);
+        insertBlock(C11, C, 0, 0);
+        insertBlock(C12, C, 0, half);
+        insertBlock(C21, C, half, 0);
+        insertBlock(C22, C, half, half);
+        return C;
+    }
+
+    private static DenseMatrix padToSquare(DenseMatrix src, int size) {
+        DenseMatrix dst = new DenseMatrix(size, size);
+        for (int r = 0; r < src.rows; r++) {
+            System.arraycopy(src.data, r * src.cols, dst.data, r * size, src.cols);
+        }
+        return dst;
+    }
+
+    private static DenseMatrix cropMatrix(DenseMatrix src, int rows, int cols) {
+        DenseMatrix dst = new DenseMatrix(rows, cols);
+        for (int r = 0; r < rows; r++) {
+            System.arraycopy(src.data, r * src.cols, dst.data, r * cols, cols);
+        }
+        return dst;
+    }
+
+    private static DenseMatrix extractBlock(DenseMatrix src, int r0, int c0, int size) {
+        DenseMatrix dst = new DenseMatrix(size, size);
+        for (int r = 0; r < size; r++) {
+            System.arraycopy(src.data, (r0 + r) * src.cols + c0, dst.data, r * size, size);
+        }
+        return dst;
+    }
+
+    private static void insertBlock(DenseMatrix src, DenseMatrix dst, int r0, int c0) {
+        int size = src.rows;
+        for (int r = 0; r < size; r++) {
+            System.arraycopy(src.data, r * size, dst.data, (r0 + r) * dst.cols + c0, size);
+        }
+    }
+
+    private static DenseMatrix add(DenseMatrix A, DenseMatrix B) {
+        DenseMatrix C = new DenseMatrix(A.rows, A.cols);
+        for (int i = 0; i < A.data.length; i++) {
+            C.data[i] = A.data[i] + B.data[i];
+        }
+        return C;
+    }
+
+    private static DenseMatrix sub(DenseMatrix A, DenseMatrix B) {
+        DenseMatrix C = new DenseMatrix(A.rows, A.cols);
+        for (int i = 0; i < A.data.length; i++) {
+            C.data[i] = A.data[i] - B.data[i];
+        }
+        return C;
     }
 }
