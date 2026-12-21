@@ -4,10 +4,14 @@ import java.util.Map;
 import javax.swing.*;
 
 public class LiveChartPanel extends JPanel {
+    private static final int CHART_RUNTIME = 0;
+    private static final int CHART_SCRATCH = 1;
+    private static final int CHART_TRAFFIC = 2;
+
     private final Map<String, MatrixAlgo.RunResult> latestResults = new LinkedHashMap<>();
 
     public LiveChartPanel() {
-        setPreferredSize(new Dimension(360, 420));
+        setPreferredSize(new Dimension(380, 560));
         setBackground(Color.WHITE);
         setBorder(BorderFactory.createTitledBorder("Live Performance & Memory Charts"));
     }
@@ -32,14 +36,24 @@ public class LiveChartPanel extends JPanel {
         int w = getWidth();
         int h = getHeight();
         int padX = 16;
-        int gap = 14;
-        int halfH = Math.max(80, (h - 36 - gap) / 2);
+        int gap = 12;
+        int chartH = Math.max(80, (h - 36 - 2 * gap) / 3);
+        int chartW = Math.max(120, w - 2 * padX);
 
-        drawBarChart(g2, padX, 24, Math.max(120, w - 2 * padX), halfH, "Runtime", true);
-        drawBarChart(g2, padX, 24 + halfH + gap, Math.max(120, w - 2 * padX), halfH, "Scratch Memory vs Budget", false);
+        drawBarChart(g2, padX, 24, chartW, chartH, "Runtime (median)", CHART_RUNTIME);
+        drawBarChart(g2, padX, 24 + chartH + gap, chartW, chartH, "Scratch peak vs Budget", CHART_SCRATCH);
+        drawBarChart(g2, padX, 24 + 2 * (chartH + gap), chartW, chartH, "Memory traffic estimate (model)", CHART_TRAFFIC);
     }
 
-    private void drawBarChart(Graphics2D g2, int x, int y, int w, int h, String title, boolean isRuntime) {
+    private static double valueOf(MatrixAlgo.RunResult r, int chart) {
+        switch (chart) {
+            case CHART_RUNTIME: return r.runtimeNanos / 1_000.0; // microseconds
+            case CHART_SCRATCH: return r.scratchBytes;
+            default: return r.trafficModelBytes;
+        }
+    }
+
+    private void drawBarChart(Graphics2D g2, int x, int y, int w, int h, String title, int chart) {
         g2.setColor(new Color(248, 249, 250));
         g2.fillRect(x, y, w, h);
         g2.setColor(Color.LIGHT_GRAY);
@@ -58,14 +72,14 @@ public class LiveChartPanel extends JPanel {
         double maxVal = 1.0;
         long budget = 0;
         for (MatrixAlgo.RunResult r : latestResults.values()) {
-            double val = isRuntime ? (r.runtimeNanos / 1_000.0) : r.scratchBytes;
+            double val = valueOf(r, chart);
             if (Double.isFinite(val) && val > maxVal) maxVal = val;
             budget = Math.max(budget, r.budgetBytes);
         }
-        if (!isRuntime && budget > maxVal) maxVal = budget;
+        if (chart == CHART_SCRATCH && budget > maxVal) maxVal = budget;
 
         int plotTop = y + 32;
-        int plotBottom = y + h - 38;
+        int plotBottom = y + h - 30;
         int plotH = Math.max(20, plotBottom - plotTop);
 
         int count = latestResults.size();
@@ -73,22 +87,16 @@ public class LiveChartPanel extends JPanel {
         int slotW = innerW / Math.max(1, count);
         int barW = Math.max(18, Math.min(64, slotW - 18));
 
-        Color[] colors = {
-            new Color(108, 117, 125), // Standard
-            new Color(13, 110, 253),  // Column Packing
-            new Color(25, 135, 84)    // Strassen
-        };
-
         FontMetrics fm = g2.getFontMetrics(new Font("SansSerif", Font.PLAIN, 10));
         int idx = 0;
         for (MatrixAlgo.RunResult r : latestResults.values()) {
-            double rawVal = isRuntime ? (r.runtimeNanos / 1_000.0) : r.scratchBytes;
+            double rawVal = valueOf(r, chart);
             double ratio = Math.max(0.0, Math.min(1.0, rawVal / maxVal));
             int barH = (int) Math.round(ratio * plotH);
             int bx = x + 12 + idx * slotW + (slotW - barW) / 2;
             int by = plotBottom - barH;
 
-            Color barCol = colors[idx % colors.length];
+            Color barCol = colorFor(r.algoName);
             g2.setColor(barCol);
             g2.fillRect(bx, by, barW, barH);
             g2.setColor(barCol.darker());
@@ -96,7 +104,7 @@ public class LiveChartPanel extends JPanel {
 
             g2.setColor(Color.BLACK);
             g2.setFont(new Font("SansSerif", Font.PLAIN, 10));
-            String valStr = isRuntime ? formatMicros(rawVal) : formatBytes((long) rawVal);
+            String valStr = chart == CHART_RUNTIME ? formatMicros(rawVal) : formatBytes((long) rawVal);
             int valW = fm.stringWidth(valStr);
             g2.drawString(valStr, bx + (barW - valW) / 2, Math.max(y + 26, by - 4));
 
@@ -104,16 +112,16 @@ public class LiveChartPanel extends JPanel {
             int nameW = fm.stringWidth(shortName);
             g2.drawString(shortName, bx + (barW - nameW) / 2, plotBottom + 13);
 
-            if (!isRuntime) {
+            if (chart == CHART_SCRATCH) {
                 String errStr = String.format("err:%.1e", r.numericalError);
                 int errW = fm.stringWidth(errStr);
                 g2.setColor(new Color(180, 40, 40));
-                g2.drawString(errStr, bx + (barW - errW) / 2, plotBottom + 26);
+                g2.drawString(errStr, bx + (barW - errW) / 2, plotBottom + 25);
             }
             idx++;
         }
 
-        if (!isRuntime && budget > 0) {
+        if (chart == CHART_SCRATCH && budget > 0) {
             double ratio = Math.max(0.0, Math.min(1.0, (double) budget / maxVal));
             int budgetY = plotBottom - (int) Math.round(ratio * plotH);
             g2.setColor(Color.RED);
@@ -125,6 +133,12 @@ public class LiveChartPanel extends JPanel {
             int bW = fm.stringWidth(bLabel);
             g2.drawString(bLabel, x + w - bW - 10, Math.max(plotTop + 10, budgetY - 3));
         }
+    }
+
+    private static Color colorFor(String name) {
+        if (name != null && name.startsWith("Column")) return new Color(13, 110, 253);  // Packing
+        if (name != null && name.startsWith("Strassen")) return new Color(25, 135, 84);  // Strassen
+        return new Color(108, 117, 125);                                                 // Standard
     }
 
     private static String shortAlgoName(String name) {
@@ -141,7 +155,8 @@ public class LiveChartPanel extends JPanel {
         return String.format("%.1f µs", micros);
     }
 
-    private static String formatBytes(long bytes) {
+    static String formatBytes(long bytes) {
+        if (bytes >= 1024L * 1024L * 1024L) return String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
         if (bytes >= 1024L * 1024L) return String.format("%.1f MB", bytes / (1024.0 * 1024.0));
         if (bytes >= 1024L) return String.format("%.1f KB", bytes / 1024.0);
         return bytes + " B";
