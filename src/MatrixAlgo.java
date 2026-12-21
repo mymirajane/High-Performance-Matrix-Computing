@@ -58,6 +58,20 @@ public class MatrixAlgo {
 
     public enum Kind { STANDARD, PACKING_FULL, PACKING_CHUNK, STRASSEN }
 
+    /**
+     * Correctness criterion (documented in the report):
+     * <ul>
+     *   <li>EXACT: identical to the reference, element for element (always the case for the
+     *       bounded-integer data, where every partial sum is far below 2^53).</li>
+     *   <li>WITHIN_TOLERANCE: only for non-integer data, where floating-point summation order
+     *       legitimately changes the last bits: max |C - C_ref| &lt;= RELATIVE_TOLERANCE * max(1, max |C_ref|).</li>
+     *   <li>MISMATCH: anything else.</li>
+     * </ul>
+     */
+    public enum Verdict { EXACT, WITHIN_TOLERANCE, MISMATCH }
+
+    public static final double RELATIVE_TOLERANCE = 1e-9;
+
     /** Everything that is derived from (algorithm, shape, budget, cutoff) before running. */
     public static final class Plan {
         public final Kind kind;
@@ -116,11 +130,16 @@ public class MatrixAlgo {
         /** Analytic memory-traffic estimate (bytes between memory and a cache of modelCacheBytes). */
         public final long trafficModelBytes;
         public final long modelCacheBytes;
+        /** True when A and B only contain integer values (then the exact criterion applies). */
+        public final boolean integerData;
+        /** max |C_ref|, the scale used by the tolerance criterion. */
+        public final double referenceMaxAbs;
 
         public RunResult(String algoName, DenseMatrix C,
                          long runtimeNanos, long runtimeMinNanos, long runtimeMaxNanos, int trials,
                          long scratchBytes, long budgetBytes, double numericalError,
-                         String trace, String plan, long trafficModelBytes, long modelCacheBytes) {
+                         String trace, String plan, long trafficModelBytes, long modelCacheBytes,
+                         boolean integerData, double referenceMaxAbs) {
             this.algoName = algoName;
             this.C = C;
             this.runtimeNanos = runtimeNanos;
@@ -134,7 +153,40 @@ public class MatrixAlgo {
             this.plan = plan;
             this.trafficModelBytes = trafficModelBytes;
             this.modelCacheBytes = modelCacheBytes;
+            this.integerData = integerData;
+            this.referenceMaxAbs = referenceMaxAbs;
         }
+
+        public Verdict verdict() {
+            if (numericalError == 0.0) return Verdict.EXACT;
+            if (integerData) return Verdict.MISMATCH;
+            return numericalError <= RELATIVE_TOLERANCE * Math.max(1.0, referenceMaxAbs)
+                    ? Verdict.WITHIN_TOLERANCE : Verdict.MISMATCH;
+        }
+    }
+
+    public static boolean isIntegerValued(DenseMatrix M) {
+        for (double v : M.data) {
+            if (v != Math.rint(v)) return false;
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------ test data
+
+    /** Value range of generated data: bounded integers in [-VALUE_BOUND, VALUE_BOUND]. */
+    public static final int VALUE_BOUND = 9;
+
+    /**
+     * Fills a matrix with bounded integers in [-9, 9] from the given generator. Integer data keeps every
+     * partial sum below 9*9*k (41,472 for k = 512), far under 2^53, so double arithmetic is exact
+     * regardless of summation order and results can be compared with ==.
+     */
+    public static DenseMatrix fillRandomInts(DenseMatrix M, java.util.Random rnd) {
+        for (int i = 0; i < M.data.length; i++) {
+            M.data[i] = rnd.nextInt(2 * VALUE_BOUND + 1) - VALUE_BOUND;
+        }
+        return M;
     }
 
     // ------------------------------------------------------- shape validation
@@ -249,10 +301,12 @@ public class MatrixAlgo {
 
         // Numerical error against the reference result.
         DenseMatrix ref = referenceMultiply(A, B, null, null);
-        double maxErr = 0.0;
+        double maxErr = 0.0, refMax = 0.0;
         for (int i = 0; i < C.data.length; i++) {
             double diff = Math.abs(C.data[i] - ref.data[i]);
             if (diff > maxErr) maxErr = diff;
+            double ra = Math.abs(ref.data[i]);
+            if (ra > refMax) refMax = ra;
         }
 
         long[] sorted = times.clone();
@@ -264,7 +318,8 @@ public class MatrixAlgo {
         long traffic = TrafficModel.estimateBytes(plan, st.modelCacheBytes);
         return new RunResult(algoType, C, median, sorted[0], sorted[sorted.length - 1], sorted.length,
                 arena.peakBytes(), scratchBudgetBytes, maxErr, trace.toString(),
-                plan.description, traffic, st.modelCacheBytes);
+                plan.description, traffic, st.modelCacheBytes,
+                isIntegerValued(A) && isIntegerValued(B), refMax);
     }
 
     /** Executes a plan. {@code arena} must have capacity for {@code plan.scratchBytes}. */
