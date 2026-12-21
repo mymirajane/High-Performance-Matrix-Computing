@@ -19,15 +19,38 @@ is the reported *scratch peak*. Scratch is counted as primitive payload
 
 ## Data and correctness
 
-* `A` and `B` are bounded integers in [-9, 9] drawn from a seed
+* `A` and `B` come either from the seed or from text files (see *Loading matrices from files*).
+  Generated data are bounded integers in [-9, 9] drawn from a seed
   (`java.util.Random(seed)`, A then B); the same seed gives the same matrices and
   every algorithm gets the very same ones.
 * With integer data every partial sum is below `81*k < 2^53`, so `double`
   arithmetic is exact in any summation order and results are compared with `==`
-  (verdict **EXACT**).
-* For non-integer data (cells edited by hand) the documented tolerance is
-  `max|error| <= 1e-9 * max(1, max|C_ref|)` (**WITHIN TOLERANCE**).
+  (verdict **EXACT**). For any input this "exact regime" is decided by
+  `MatrixAlgo.exactRegime`: both matrices integer-valued and
+  `max|a| * max|b| * k * 4^6 < 2^53` (Strassen adds up to 2^depth entries before it multiplies).
+* Otherwise (fractional values, or integers so large that products could exceed 2^53) the
+  documented tolerance is `max|error| <= 1e-9 * max(1, max|C_ref|)` (**WITHIN TOLERANCE**).
 * Incompatible shapes (columns of A ≠ rows of B) are rejected with a clear message.
+
+## Loading matrices from files
+
+**Load A…** and **Load B…** read a matrix from a CSV, TSV or TXT file (`MatrixIO`):
+
+* one matrix row per line; values separated by commas, semicolons, tabs or blanks (any mix);
+  a trailing delimiter is ignored;
+* blank lines and lines starting with `#` or `//` are skipped; UTF-8, with or without BOM;
+* the decimal separator is a point; every row must have the same number of values; values must be
+  finite; at most 1024 rows and 1024 columns;
+* a problem is reported with its line number, e.g. `Line 3 has 2 values but the rows before it have 3`.
+
+The shape spinners follow the file, the other matrix is kept, and the *Data* column of the experiment
+log records the origin (`seed 42`, `A: a.csv · B: seed 42`, `edited`). Example `A.csv`:
+
+```
+# 2x3
+1,2,3
+4,5,6
+```
 
 ## Metrics
 
@@ -48,7 +71,7 @@ Requires a JDK (tested with 21; no external dependencies).
 ```bash
 javac -d bin src/*.java
 java -cp bin Main                  # GUI
-java -cp bin MatrixLabTests        # 50 checks, about 35 s, exit status 1 on failure
+java -cp bin MatrixLabTests        # 75 checks, about 40 s, exit status 1 on failure
 ```
 
 The GUI follows the structure of an experiment: **1 Problem** (shapes, seed) →
@@ -80,5 +103,7 @@ drift of a shared machine affects all configurations equally.
 | `TrafficModel.java` | analytic traffic estimate |
 | `CacheSim.java`, `TrafficSimulator.java`, `AccessSink.java` | trace-driven cache simulation |
 | `MatrixLabFrame.java`, `LiveChartPanel.java`, `MatrixHeatmapPanel.java`, `Main.java` | GUI |
+| `DataMovementPanel.java` | diagram of the byte budget and of how the chosen plan stores and fetches data |
+| `MatrixIO.java` | reads and writes matrices as CSV / TXT |
 | `MatrixLabTests.java` | test suite |
 | `BenchRunner.java` | headless experiment runner |

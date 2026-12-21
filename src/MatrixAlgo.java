@@ -177,6 +177,23 @@ public class MatrixAlgo {
         return true;
     }
 
+    /** Largest recursion depth the planner can choose (sides are halved down to the smallest cutoff, 16). */
+    private static final int MAX_STRASSEN_DEPTH = 6;
+
+    /**
+     * True when double arithmetic is exact for this input in any summation order, so that a result may be
+     * compared with {@code ==}: both matrices are integer-valued and every partial sum stays below 2^53.
+     * Strassen adds up to 2^depth entries before multiplying, hence the factor 4^depth. Generated data
+     * (integers in [-9, 9], sides up to 1024) satisfies it by a wide margin: 81 * 1024 * 4^6 is about 3.4e8.
+     */
+    public static boolean exactRegime(DenseMatrix A, DenseMatrix B) {
+        if (!isIntegerValued(A) || !isIntegerValued(B)) return false;
+        double maxA = 0, maxB = 0;
+        for (double v : A.data) maxA = Math.max(maxA, Math.abs(v));
+        for (double v : B.data) maxB = Math.max(maxB, Math.abs(v));
+        return maxA * maxB * A.cols * Math.pow(4, MAX_STRASSEN_DEPTH) < 9.007199254740992e15;
+    }
+
     // ------------------------------------------------------------ test data
 
     /** Value range of generated data: bounded integers in [-VALUE_BOUND, VALUE_BOUND]. */
@@ -324,7 +341,7 @@ public class MatrixAlgo {
         return new RunResult(algoType, C, median, sorted[0], sorted[sorted.length - 1], sorted.length,
                 arena.peakBytes(), scratchBudgetBytes, maxErr, trace.toString(),
                 plan.description, traffic, st.modelCacheBytes,
-                isIntegerValued(A) && isIntegerValued(B), refMax);
+                exactRegime(A, B), refMax);
     }
 
     /** Executes a plan. {@code arena} must have capacity for {@code plan.scratchBytes}. */

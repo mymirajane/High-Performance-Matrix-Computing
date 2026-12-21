@@ -1,5 +1,8 @@
 import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 
 /**
@@ -43,6 +46,7 @@ public class MatrixLabTests {
         budgetCannotBeExceeded();
         noHiddenAllocation();
         trafficModelAndSimulator();
+        fileImport();
 
         System.out.println();
         System.out.println(passed + " checks passed, " + failed + " failed");
@@ -283,5 +287,85 @@ public class MatrixLabTests {
         CacheSim d = new CacheSim(4096, 4, 65536, 8);
         for (int rep = 0; rep < 3; rep++) for (long line = 0; line < 256; line++) d.access(line, false);
         check("cyclic scan of 256 lines (16 KiB) in a 4 KiB LRU cache: every access misses", d.l1Misses == 3 * 256);
+    }
+
+    // ------------------------------------------------------------------------
+
+    private static MatrixAlgo.DenseMatrix parseOrNull(String... lines) {
+        try {
+            return MatrixIO.parse(Arrays.asList(lines), 64);
+        } catch (MatrixIO.FormatException ex) {
+            return null;
+        }
+    }
+
+    private static String parseError(int maxDim, String... lines) {
+        try {
+            MatrixIO.parse(Arrays.asList(lines), maxDim);
+            return null;
+        } catch (MatrixIO.FormatException ex) {
+            return ex.getMessage();
+        }
+    }
+
+    private static void fileImport() {
+        section("matrices read from CSV / TXT files");
+        // delimiters, comments, blank lines, BOM and a trailing delimiter
+        MatrixAlgo.DenseMatrix M = parseOrNull("\uFEFF# a comment", "", "1, 2;3\t4", "// another comment", "5 6  7,8,", "  9,10,11,12  ");
+        check("mixed delimiters, comments and BOM parse to 3x4",
+                M != null && M.rows == 3 && M.cols == 4);
+        check("values are read in row-major order",
+                M != null && Arrays.equals(M.data, new double[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}));
+        MatrixAlgo.DenseMatrix F = parseOrNull("0.5,-1e-3", "2.25E2, -7");
+        check("decimals and exponents", F != null && F.get(0, 0) == 0.5 && F.get(0, 1) == -1e-3 && F.get(1, 0) == 225 && F.get(1, 1) == -7);
+
+        String ragged = parseError(64, "1,2,3", "4,5,6", "7,8");
+        check("a short row is rejected and the line is named", ragged != null && ragged.contains("Line 3"));
+        String nan = parseError(64, "1,2", "3,abc");
+        check("a non-number is rejected and located", nan != null && nan.contains("Line 2") && nan.contains("abc"));
+        check("NaN is rejected", parseError(64, "1,NaN") != null);
+        check("Infinity is rejected", parseError(64, "1,Infinity") != null);
+        check("a file without numbers is rejected", parseError(64, "# nothing", "") != null);
+        check("too many columns are rejected", parseError(4, "1,2,3,4,5") != null);
+        check("too many rows are rejected", parseError(2, "1", "2", "3") != null);
+
+        // the classic example: [[1,2,3],[4,5,6]] x [[7,8],[9,10],[11,12]] = [[58,64],[139,154]]
+        MatrixAlgo.DenseMatrix A = parseOrNull("1,2,3", "4,5,6"), B = parseOrNull("7 8", "9 10", "11 12");
+        double[] expected = {58, 64, 139, 154};
+        for (String algo : ALGOS) {
+            for (long budget : new long[]{8, 64, 4096}) {
+                MatrixAlgo.RunResult r = MatrixAlgo.runExperiment(algo, A, B, budget, new MatrixAlgo.Settings(), false, null);
+                check(algo + " on file data, S=" + budget + ": " + Arrays.toString(expected),
+                        Arrays.equals(r.C.data, expected) && r.verdict() == MatrixAlgo.Verdict.EXACT);
+            }
+        }
+
+        // write -> read gives back exactly the same values
+        try {
+            Path tmp = Files.createTempFile("matrixio", ".csv");
+            MatrixAlgo.DenseMatrix R = new MatrixAlgo.DenseMatrix(2, 3);
+            double[] vals = {1, -2, 0.1, 1e-7, -3.5e20, 123456789012.0};
+            System.arraycopy(vals, 0, R.data, 0, vals.length);
+            MatrixIO.write(tmp, R);
+            MatrixAlgo.DenseMatrix back = MatrixIO.read(tmp, 64);
+            check("write then read round-trips exactly", back.rows == 2 && back.cols == 3 && Arrays.equals(back.data, vals));
+            List<String> text = Files.readAllLines(tmp);
+            check("integers are written without a decimal point", text.get(0).startsWith("1,-2,"));
+            Files.delete(tmp);
+        } catch (Exception ex) {
+            check("round trip through a file (" + ex + ")", false);
+        }
+
+        // when is a result compared with ==?
+        MatrixAlgo.DenseMatrix small = rnd(64, 64, 5), frac = rnd(8, 8, 6);
+        frac.data[3] = 0.5;
+        MatrixAlgo.DenseMatrix big = new MatrixAlgo.DenseMatrix(10, 10);
+        Arrays.fill(big.data, 1e6);
+        MatrixAlgo.DenseMatrix big10 = new MatrixAlgo.DenseMatrix(10, 10);
+        Arrays.fill(big10.data, 1000);
+        check("generated data is in the exact regime", MatrixAlgo.exactRegime(small, small));
+        check("a fractional value leaves the exact regime", !MatrixAlgo.exactRegime(frac, frac));
+        check("integers of 1e6 with k = 10 can exceed 2^53: not exact regime", !MatrixAlgo.exactRegime(big, big));
+        check("integers of 1e3 with k = 10 stay far below 2^53: exact regime", MatrixAlgo.exactRegime(big10, big10));
     }
 }

@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Random;
 import javax.swing.*;
 import javax.swing.border.TitledBorder;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 
@@ -80,6 +81,11 @@ public class MatrixLabFrame extends JFrame {
     /** Copies of the generated data, to tell "seed N" from "edited by hand" in the history. */
     private double[] seededA, seededB;
     private long seededWith;
+    /** Where A and B came from when loaded from a file: the file name and a copy to detect later edits. */
+    private String loadedNameA, loadedNameB;
+    private double[] loadedCopyA, loadedCopyB;
+    private File lastDir;
+    private JLabel lblDataNote;
 
     /** One row of the experiment log. */
     private static final class Record {
@@ -189,9 +195,18 @@ public class MatrixLabFrame extends JFrame {
         addRow(p, 0, "A  rows × cols", spinAr, new JLabel("×"), spinAc);
         addRow(p, 1, "B  rows × cols", spinBr, new JLabel("×"), spinBc);
         addRow(p, 2, "Seed", spinSeed);
+        JButton btnLoadA = new JButton("Load A…");
+        btnLoadA.setToolTipText("Reads A from a CSV / TXT file: one row per line, values separated by comma, semicolon, tab or space.");
+        btnLoadA.addActionListener(e -> loadMatrixFromFile(true));
+        JButton btnLoadB = new JButton("Load B…");
+        btnLoadB.setToolTipText("Reads B from a CSV / TXT file: one row per line, values separated by comma, semicolon, tab or space.");
+        btnLoadB.addActionListener(e -> loadMatrixFromFile(false));
+        lblDataNote = small(" ");
+
         addRow(p, 3, "", btnResize, btnRandom);
-        addWide(p, 4, lblShape);
-        addWide(p, 5, small("Data: integers in [-9, 9], so results are exactly checkable."));
+        addRow(p, 4, "From file", btnLoadA, btnLoadB);
+        addWide(p, 5, lblShape);
+        addWide(p, 6, lblDataNote);
         return p;
     }
 
@@ -555,21 +570,110 @@ public class MatrixLabFrame extends JFrame {
         for (int i = 0; i < currentC.data.length; i++) currentC.data[i] = 0.0;
         seededA = currentA.data.clone();
         seededB = currentB.data.clone();
+        loadedNameA = loadedNameB = null;
+        loadedCopyA = loadedCopyB = null;
+        refreshMatrixViews();
+        updateDataNote();
+    }
 
+    /** Pushes the current A, B and C into the heatmaps or the editable cells. */
+    private void refreshMatrixViews() {
         if (isHeatmapMode) {
             heatmapA.setMatrix(currentA);
             heatmapB.setMatrix(currentB);
             heatmapC.setMatrix(currentC);
         } else {
             for (int r = 0; r < currentA.rows; r++)
-                for (int c = 0; c < currentA.cols; c++) fieldsA[r][c].setText(String.format("%.0f", currentA.get(r, c)));
+                for (int c = 0; c < currentA.cols; c++) fieldsA[r][c].setText(cellText(currentA.get(r, c)));
             for (int r = 0; r < currentB.rows; r++)
-                for (int c = 0; c < currentB.cols; c++) fieldsB[r][c].setText(String.format("%.0f", currentB.get(r, c)));
+                for (int c = 0; c < currentB.cols; c++) fieldsB[r][c].setText(cellText(currentB.get(r, c)));
             for (int r = 0; r < currentC.rows; r++)
-                for (int c = 0; c < currentC.cols; c++) fieldsC[r][c].setText("0");
+                for (int c = 0; c < currentC.cols; c++) fieldsC[r][c].setText(cellText(currentC.get(r, c)));
         }
         clearHighlights();
         chartPanel.clearResults(); // the chart compares algorithms on the current A and B only
+    }
+
+    /** Loads A or B from a CSV / TXT file; the other matrix is kept as it is. */
+    private void loadMatrixFromFile(boolean intoA) {
+        String name = intoA ? "A" : "B";
+        try {
+            syncInputsFromUI(); // keep hand edits of the other matrix
+        } catch (IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Cannot load " + name, JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        JFileChooser fc = new JFileChooser(lastDir);
+        fc.setDialogTitle("Load matrix " + name + " from a CSV / TXT file");
+        fc.setFileFilter(new FileNameExtensionFilter("Matrix text files (*.csv, *.txt, *.tsv, *.dat)", "csv", "txt", "tsv", "dat"));
+        if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        loadMatrixFile(intoA, fc.getSelectedFile());
+    }
+
+    /** Reads {@code file} into A or B (also used by tests and scripts); shows a dialog if the file is not a matrix. */
+    void loadMatrixFile(boolean intoA, File file) {
+        String name = intoA ? "A" : "B";
+        lastDir = file.getParentFile();
+        MatrixAlgo.DenseMatrix loaded;
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        try {
+            loaded = MatrixIO.read(file.toPath(), MAX_DIM);
+        } catch (MatrixIO.FormatException ex) {
+            JOptionPane.showMessageDialog(this, file.getName() + ": " + ex.getMessage(),
+                    "Not a valid matrix file", JOptionPane.ERROR_MESSAGE);
+            return;
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this, "Cannot read " + file.getName() + ": " + ex.getMessage(),
+                    "Cannot load " + name, JOptionPane.ERROR_MESSAGE);
+            return;
+        } finally {
+            setCursor(Cursor.getDefaultCursor());
+        }
+
+        double[] keep = (intoA ? currentB : currentA).data.clone();
+        int ar = intoA ? loaded.rows : currentA.rows, ac = intoA ? loaded.cols : currentA.cols;
+        int br = intoA ? currentB.rows : loaded.rows, bc = intoA ? currentB.cols : loaded.cols;
+        spinAr.setValue(ar);
+        spinAc.setValue(ac);
+        spinBr.setValue(br);
+        spinBc.setValue(bc);
+        rebuildGrids(ar, ac, br, bc);
+        System.arraycopy(loaded.data, 0, (intoA ? currentA : currentB).data, 0, loaded.data.length);
+        System.arraycopy(keep, 0, (intoA ? currentB : currentA).data, 0, keep.length);
+        if (intoA) {
+            loadedNameA = file.getName();
+            loadedCopyA = loaded.data.clone();
+        } else {
+            loadedNameB = file.getName();
+            loadedCopyB = loaded.data.clone();
+        }
+        refreshMatrixViews();
+        updateDataNote();
+        updatePlanPreview();
+        lblStepStatus.setText("Loaded " + name + " (" + loaded.rows + "×" + loaded.cols + ") from " + file.getName()
+                + "; the other matrix was kept.");
+    }
+
+    private static String originOf(double[] now, double[] seeded, long seed, String fileName, double[] fileCopy) {
+        if (Arrays.equals(now, seeded)) return "seed " + seed;
+        if (fileName != null && Arrays.equals(now, fileCopy)) return fileName;
+        return "edited";
+    }
+
+    /** "seed 42" when both come from the seed, otherwise where each matrix came from. */
+    private String dataLabel() {
+        String a = originOf(currentA.data, seededA, seededWith, loadedNameA, loadedCopyA);
+        String b = originOf(currentB.data, seededB, seededWith, loadedNameB, loadedCopyB);
+        return a.equals(b) ? a : "A: " + a + " · B: " + b;
+    }
+
+    /** States how the result will be checked, which depends on the data (see MatrixAlgo.exactRegime). */
+    private void updateDataNote() {
+        if (lblDataNote == null || currentA == null) return;
+        String how = MatrixAlgo.exactRegime(currentA, currentB)
+                ? "integer values in the exact range: results are compared with ==."
+                : "non-integer or very large values: results are compared with a relative tolerance of 1e-9.";
+        lblDataNote.setText("<html>Data " + dataLabel() + " — " + how + "</html>");
     }
 
     private void syncInputsFromUI() {
@@ -592,12 +696,6 @@ public class MatrixLabFrame extends JFrame {
                 }
             }
         }
-    }
-
-    /** "seed 42" while A and B are exactly what the seed generates, otherwise "edited". */
-    private String dataLabel() {
-        boolean same = Arrays.equals(seededA, currentA.data) && Arrays.equals(seededB, currentB.data);
-        return same ? "seed " + seededWith : "edited";
     }
 
     private void writeMatrixC(MatrixAlgo.DenseMatrix C) {
