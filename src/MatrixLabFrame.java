@@ -58,6 +58,7 @@ public class MatrixLabFrame extends JFrame {
 
     private JLabel lblSummary, lblStepStatus;
     private JPanel gridAWrapper, gridBWrapper, gridCWrapper;
+    private DataMovementPanel dataPanel;
     private JTextField[][] fieldsA, fieldsB, fieldsC;
     private JTextArea txtTrace;
     private LiveChartPanel chartPanel;
@@ -71,7 +72,8 @@ public class MatrixLabFrame extends JFrame {
     private static final Color WARN_AMBER = new Color(176, 112, 0);
     private static final Color BAD_RED = new Color(180, 40, 40);
 
-    private static final int GRID_THRESHOLD = 15;
+    /** Up to this many rows/columns the matrices are shown as small editable cells; larger ones as heatmaps. */
+    private static final int GRID_THRESHOLD = 6;
     private boolean isHeatmapMode = false;
     private MatrixHeatmapPanel heatmapA, heatmapB, heatmapC;
     private MatrixAlgo.DenseMatrix currentA, currentB, currentC;
@@ -318,10 +320,12 @@ public class MatrixLabFrame extends JFrame {
             MatrixAlgo.Plan plan = MatrixAlgo.plan((String) comboAlgo.getSelectedItem(),
                     currentA.rows, currentA.cols, currentB.cols, budgetBytes(),
                     Integer.parseInt((String) comboCutoff.getSelectedItem()));
+            if (dataPanel != null) dataPanel.setPlan(plan, (String) comboAlgo.getSelectedItem());
             lblPlanPreview.setForeground(Color.BLACK);
             lblPlanPreview.setText("<html><b>Plan:</b> " + plan.description + "<br><b>Scratch needed:</b> "
                     + formatBytes(plan.scratchBytes) + " ≤ S = " + formatBytes(budgetBytes()) + "</html>");
         } catch (IllegalArgumentException ex) {
+            if (dataPanel != null) dataPanel.setPlan(null, "");
             lblPlanPreview.setForeground(BAD_RED);
             lblPlanPreview.setText("<html>" + ex.getMessage() + "</html>");
         }
@@ -338,8 +342,18 @@ public class MatrixLabFrame extends JFrame {
         matricesPanel.add(new JScrollPane(gridBWrapper));
         matricesPanel.add(new JScrollPane(gridCWrapper));
 
+        // The matrices are a compact strip; the freed space shows how the data is stored and fetched.
+        matricesPanel.setPreferredSize(new Dimension(100, 168));
+        dataPanel = new DataMovementPanel();
+        JPanel leftStack = new JPanel(new BorderLayout(4, 4));
+        leftStack.add(matricesPanel, BorderLayout.NORTH);
+        JPanel dataBox = new JPanel(new BorderLayout());
+        dataBox.setBorder(new TitledBorder("Storage and data movement"));
+        dataBox.add(dataPanel, BorderLayout.CENTER);
+        leftStack.add(dataBox, BorderLayout.CENTER);
+
         JPanel leftContainer = new JPanel(new BorderLayout(4, 4));
-        leftContainer.add(matricesPanel, BorderLayout.CENTER);
+        leftContainer.add(leftStack, BorderLayout.CENTER);
         lblStepStatus = new JLabel(" ");
         lblStepStatus.setBorder(BorderFactory.createEmptyBorder(2, 8, 2, 8));
         leftContainer.add(lblStepStatus, BorderLayout.SOUTH);
@@ -349,7 +363,7 @@ public class MatrixLabFrame extends JFrame {
         top.setResizeWeight(0.64);
 
         JSplitPane all = new JSplitPane(JSplitPane.VERTICAL_SPLIT, top, buildResultsPanel());
-        all.setResizeWeight(0.62);
+        all.setResizeWeight(0.68);
         return all;
     }
 
@@ -458,11 +472,11 @@ public class MatrixLabFrame extends JFrame {
 
         int maxDim = Math.max(Math.max(aRows, aCols), Math.max(bRows, bCols));
         isHeatmapMode = maxDim > GRID_THRESHOLD;
-        String modeTag = isHeatmapMode ? " [Heatmap View]" : " [Editable Grid]";
+        String modeTag = isHeatmapMode ? " (heatmap)" : " (editable)";
 
-        gridAWrapper.setBorder(new TitledBorder("A (" + aRows + "×" + aCols + ") · input" + modeTag));
-        gridBWrapper.setBorder(new TitledBorder("B (" + bRows + "×" + bCols + ") · input" + modeTag));
-        gridCWrapper.setBorder(new TitledBorder("C (" + aRows + "×" + bCols + ") · output" + modeTag));
+        gridAWrapper.setBorder(new TitledBorder("A " + aRows + "×" + aCols + modeTag));
+        gridBWrapper.setBorder(new TitledBorder("B " + bRows + "×" + bCols + modeTag));
+        gridCWrapper.setBorder(new TitledBorder("C " + aRows + "×" + bCols + " = A·B" + (isHeatmapMode ? " (heatmap)" : "")));
 
         if (isHeatmapMode) {
             fieldsA = fieldsB = fieldsC = null;
@@ -489,18 +503,18 @@ public class MatrixLabFrame extends JFrame {
         repaint();
     }
 
-    private JTextField[][] createGrid(JPanel wrapper, int rows, int cols, boolean editable, boolean isResult) {
-        int maxDim = Math.max(rows, cols);
-        int gap = maxDim > 10 ? 1 : 4;
-        int fontSize = maxDim > 12 ? 10 : 12;
-        Font cellFont = new Font("Monospaced", Font.PLAIN, fontSize);
+    /** Fixed-size cells: a 3x4 matrix stays 3x4 small cells instead of being stretched over the whole panel. */
+    private static final int CELL_W = 44, CELL_H = 24, CELL_GAP = 3;
 
-        JPanel p = new JPanel(new GridLayout(rows, cols, gap, gap));
-        p.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
+    private JTextField[][] createGrid(JPanel wrapper, int rows, int cols, boolean editable, boolean isResult) {
+        Font cellFont = new Font("Monospaced", Font.PLAIN, 11);
+
+        JPanel p = new JPanel(new GridLayout(rows, cols, CELL_GAP, CELL_GAP));
+        p.setPreferredSize(new Dimension(cols * CELL_W + (cols - 1) * CELL_GAP, rows * CELL_H + (rows - 1) * CELL_GAP));
         JTextField[][] arr = new JTextField[rows][cols];
         for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                JTextField tf = new JTextField("0", 3);
+                JTextField tf = new JTextField("0");
                 tf.setFont(cellFont);
                 tf.setMargin(new Insets(1, 1, 1, 1));
                 tf.setHorizontalAlignment(JTextField.CENTER);
@@ -520,8 +534,16 @@ public class MatrixLabFrame extends JFrame {
                 p.add(tf);
             }
         }
-        wrapper.add(p, BorderLayout.CENTER);
+        // FlowLayout keeps the grid at its preferred size and centres it
+        JPanel holder = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 8));
+        holder.add(p);
+        wrapper.add(holder, BorderLayout.CENTER);
         return arr;
+    }
+
+    /** Integers are shown without decimals ("-12"), other values with two ("0.25"). */
+    private static String cellText(double v) {
+        return v == Math.rint(v) && Math.abs(v) < 1e9 ? String.format(Locale.ROOT, "%.0f", v) : String.format(Locale.ROOT, "%.2f", v);
     }
 
     /** Bounded integers in [-9, 9] drawn from the seed: the same seed always yields the same A and B. */
@@ -544,7 +566,7 @@ public class MatrixLabFrame extends JFrame {
             for (int r = 0; r < currentB.rows; r++)
                 for (int c = 0; c < currentB.cols; c++) fieldsB[r][c].setText(String.format("%.0f", currentB.get(r, c)));
             for (int r = 0; r < currentC.rows; r++)
-                for (int c = 0; c < currentC.cols; c++) fieldsC[r][c].setText("0.00");
+                for (int c = 0; c < currentC.cols; c++) fieldsC[r][c].setText("0");
         }
         clearHighlights();
         chartPanel.clearResults(); // the chart compares algorithms on the current A and B only
@@ -584,11 +606,12 @@ public class MatrixLabFrame extends JFrame {
             heatmapC.setMatrix(C);
         } else {
             for (int i = 0; i < C.rows; i++)
-                for (int j = 0; j < C.cols; j++) fieldsC[i][j].setText(String.format("%.2f", C.get(i, j)));
+                for (int j = 0; j < C.cols; j++) fieldsC[i][j].setText(cellText(C.get(i, j)));
         }
     }
 
     private void clearHighlights() {
+        if (dataPanel != null) dataPanel.clearStep();
         if (isHeatmapMode) {
             if (heatmapA != null) heatmapA.clearHighlight();
             if (heatmapB != null) heatmapB.clearHighlight();
@@ -615,6 +638,7 @@ public class MatrixLabFrame extends JFrame {
                 for (int c = c0; c < c1 && c < fieldsC[0].length; c++) fieldsC[r][c].setBackground(COL_HIGHLIGHT_C);
         }
         lblStepStatus.setText(statusText);
+        if (dataPanel != null) dataPanel.setStep(r0, r1, c0, c1);
     }
 
     // ------------------------------------------------------------------------ running
