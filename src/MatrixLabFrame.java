@@ -1,15 +1,37 @@
 import java.awt.*;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Hashtable;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import javax.swing.*;
 import javax.swing.border.TitledBorder;
+import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.table.DefaultTableModel;
 
+/**
+ * Laboratory GUI organised like an experiment:
+ * <ol>
+ *   <li><b>Problem</b>: what is multiplied (shapes, seeded data, shape check).</li>
+ *   <li><b>Strategy and resources</b>: the independent variables (algorithm, scratch budget S, cutoff),
+ *       with the plan they imply shown before anything runs.</li>
+ *   <li><b>Measurement protocol</b>: the controls (warm-up runs, trials, modelled cache).</li>
+ *   <li><b>Run</b>, then <b>results</b>: correctness verdict, runtime, scratch peak, traffic estimate,
+ *       kept in a history table that can be exported as CSV.</li>
+ * </ol>
+ */
 public class MatrixLabFrame extends JFrame {
+    private static final long serialVersionUID = 1L;
+
     private static final String[] ALGOS = {
         MatrixAlgo.ALGO_STANDARD,
         MatrixAlgo.ALGO_PACKING,
@@ -18,126 +40,257 @@ public class MatrixLabFrame extends JFrame {
     private static final String[] CACHE_LABELS = {"48 KiB (L1d)", "256 KiB", "2 MiB (L2)"};
     private static final long[] CACHE_BYTES = {48L << 10, 256L << 10, 2L << 20};
     private static final int MAX_DIM = 1024;
+    private static final String[] COLUMNS = {
+        "#", "Algorithm", "m×k×n", "Data", "Budget S", "Plan derived from S", "Correctness", "Max error",
+        "Runtime (median)", "min – max", "Scratch peak", "Peak / S", "Traffic est.", "Model cache"
+    };
 
-    // Matrix A is (aRows x aCols), B is (bRows x bCols); they can only be multiplied if aCols == bRows.
-    private JSpinner spinAr, spinAc, spinBr, spinBc, spinSeed, spinTrials;
-    private JComboBox<String> comboAlgo, comboCutoff, comboCache;
+    // ---- 1. Problem: A is (aRows x aCols), B is (bRows x bCols); multiplication needs aCols == bRows.
+    private JSpinner spinAr, spinAc, spinBr, spinBc, spinSeed;
+    private JLabel lblShape;
+    // ---- 2. Strategy and resources (independent variables)
+    private JComboBox<String> comboAlgo, comboCutoff;
     private JSlider sliderBudget;
-    private JLabel lblBudgetValue, lblMetrics, lblStepStatus, lblShape;
+    private JLabel lblBudgetValue, lblPlanPreview;
+    // ---- 3. Measurement protocol (controls)
+    private JSpinner spinWarmups, spinTrials;
+    private JComboBox<String> comboCache;
 
+    private JLabel lblSummary, lblStepStatus;
     private JPanel gridAWrapper, gridBWrapper, gridCWrapper;
     private JTextField[][] fieldsA, fieldsB, fieldsC;
     private JTextArea txtTrace;
     private LiveChartPanel chartPanel;
+    private DefaultTableModel tableModel;
+    private JTable table;
 
     private static final Color COL_HIGHLIGHT_A = new Color(255, 243, 205); // Vàng nhạt
     private static final Color COL_HIGHLIGHT_B = new Color(207, 226, 255); // Xanh dương nhạt
     private static final Color COL_HIGHLIGHT_C = new Color(209, 231, 221); // Xanh lá nhạt
+    private static final Color OK_GREEN = new Color(25, 135, 84);
+    private static final Color WARN_AMBER = new Color(176, 112, 0);
+    private static final Color BAD_RED = new Color(180, 40, 40);
 
     private static final int GRID_THRESHOLD = 15;
     private boolean isHeatmapMode = false;
     private MatrixHeatmapPanel heatmapA, heatmapB, heatmapC;
     private MatrixAlgo.DenseMatrix currentA, currentB, currentC;
+    /** Copies of the generated data, to tell "seed N" from "edited by hand" in the history. */
+    private double[] seededA, seededB;
+    private long seededWith;
+
+    /** One row of the experiment log. */
+    private static final class Record {
+        final int id;
+        final MatrixAlgo.RunResult res;
+        final int m, k, n;
+        final String data;
+        final int warmups;
+
+        Record(int id, MatrixAlgo.RunResult res, int m, int k, int n, String data, int warmups) {
+            this.id = id;
+            this.res = res;
+            this.m = m;
+            this.k = k;
+            this.n = n;
+            this.data = data;
+            this.warmups = warmups;
+        }
+    }
+
+    private final List<Record> history = new ArrayList<>();
 
     public MatrixLabFrame() {
         super("Interactive Matrix Multiplication Laboratory");
         setDefaultCloseOperation(EXIT_ON_CLOSE);
-        setSize(1320, 840);
+        setSize(1420, 920);
         setLocationRelativeTo(null);
-        setLayout(new BorderLayout(8, 8));
+        setLayout(new BorderLayout(6, 6));
 
-        add(buildControlBar(), BorderLayout.NORTH);
-        add(buildCenterWorkspace(), BorderLayout.CENTER);
-        add(buildBottomPanel(), BorderLayout.SOUTH);
+        add(buildSetupPanel(), BorderLayout.NORTH);
+        add(buildWorkspace(), BorderLayout.CENTER);
 
         rebuildGrids(3, 4, 4, 3);
         fillRandomMatrices();
+        updatePlanPreview();
     }
 
-    // ------------------------------------------------------------------ controls
+    // ------------------------------------------------------------ experiment setup
 
-    private JPanel buildControlBar() {
-        JPanel bar = new JPanel();
-        bar.setLayout(new BoxLayout(bar, BoxLayout.Y_AXIS));
-        bar.setBorder(BorderFactory.createEtchedBorder());
+    private JPanel buildSetupPanel() {
+        JPanel row = new JPanel(new GridLayout(1, 4, 6, 0));
+        row.setBorder(BorderFactory.createEmptyBorder(4, 6, 0, 6));
+        row.add(buildProblemGroup());
+        row.add(buildStrategyGroup());
+        row.add(buildProtocolGroup());
+        row.add(buildRunGroup());
+        return row;
+    }
 
-        JPanel row1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        JPanel row2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        JPanel row3 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+    private static JPanel group(String title) {
+        JPanel p = new JPanel(new GridBagLayout());
+        p.setBorder(new TitledBorder(title));
+        return p;
+    }
 
+    private static void addRow(JPanel p, int y, String label, JComponent... comps) {
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = y;
+        c.insets = new Insets(2, 4, 2, 4);
+        c.anchor = GridBagConstraints.WEST;
+        c.gridx = 0;
+        p.add(new JLabel(label), c);
+        JPanel cell = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        for (JComponent comp : comps) cell.add(comp);
+        c.gridx = 1;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.weightx = 1;
+        p.add(cell, c);
+    }
+
+    private static void addWide(JPanel p, int y, JComponent comp) {
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = y;
+        c.gridx = 0;
+        c.gridwidth = 2;
+        c.insets = new Insets(2, 6, 2, 4);
+        c.anchor = GridBagConstraints.WEST;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.weightx = 1;
+        p.add(comp, c);
+    }
+
+    /** 1 · Problem: shapes, data and the compatibility check. */
+    private JPanel buildProblemGroup() {
+        JPanel p = group("1 · Problem  (C = A × B)");
         spinAr = new JSpinner(new SpinnerNumberModel(3, 1, MAX_DIM, 1));
         spinAc = new JSpinner(new SpinnerNumberModel(4, 1, MAX_DIM, 1));
         spinBr = new JSpinner(new SpinnerNumberModel(4, 1, MAX_DIM, 1));
         spinBc = new JSpinner(new SpinnerNumberModel(3, 1, MAX_DIM, 1));
         spinSeed = new JSpinner(new SpinnerNumberModel(42, 0, Integer.MAX_VALUE, 1));
-        spinTrials = new JSpinner(new SpinnerNumberModel(5, 1, 25, 1));
-
         lblShape = new JLabel(" ");
 
-        JButton btnResize = new JButton("Set Dimensions");
+        JButton btnResize = new JButton("Apply shapes");
+        btnResize.setToolTipText("Builds A and B with these dimensions and fills them from the seed.");
         btnResize.addActionListener(e -> {
             rebuildGrids(intOf(spinAr), intOf(spinAc), intOf(spinBr), intOf(spinBc));
             fillRandomMatrices();
+            updatePlanPreview();
+        });
+        JButton btnRandom = new JButton("Regenerate data");
+        btnRandom.setToolTipText("Fills A and B from the seed: the same seed always gives the same matrices.");
+        btnRandom.addActionListener(e -> {
+            fillRandomMatrices();
+            updatePlanPreview();
         });
 
-        JButton btnRandom = new JButton("Random Fill (seed)");
-        btnRandom.setToolTipText("Fills A and B from the seed: the same seed always gives the same matrices.");
-        btnRandom.addActionListener(e -> fillRandomMatrices());
+        addRow(p, 0, "A  rows × cols", spinAr, new JLabel("×"), spinAc);
+        addRow(p, 1, "B  rows × cols", spinBr, new JLabel("×"), spinBc);
+        addRow(p, 2, "Seed", spinSeed);
+        addRow(p, 3, "", btnResize, btnRandom);
+        addWide(p, 4, lblShape);
+        addWide(p, 5, small("Data: integers in [-9, 9], so results are exactly checkable."));
+        return p;
+    }
 
+    /** 2 · Strategy and resources: the independent variables. */
+    private JPanel buildStrategyGroup() {
+        JPanel p = group("2 · Strategy & scratch budget  (independent variables)");
         comboAlgo = new JComboBox<>(ALGOS);
+        comboAlgo.addActionListener(e -> updatePlanPreview());
         comboCutoff = new JComboBox<>(new String[]{"16", "32", "64", "128"});
         comboCutoff.setSelectedItem(String.valueOf(MatrixAlgo.DEFAULT_STRASSEN_CUTOFF));
         comboCutoff.setToolTipText("Strassen stops recursing when a block would become smaller than this.");
+        comboCutoff.addActionListener(e -> updatePlanPreview());
+
+        // Budget on a log2 scale: 2^3 = 8 B ... 2^23 = 8 MiB.
+        sliderBudget = new JSlider(3, 23, 14);
+        sliderBudget.setPreferredSize(new Dimension(250, 46));
+        Hashtable<Integer, JLabel> ticks = new Hashtable<>();
+        int[] at = {3, 11, 17, 23};
+        for (int e : at) ticks.put(e, new JLabel(formatBytes(1L << e)));
+        sliderBudget.setLabelTable(ticks);
+        sliderBudget.setPaintLabels(true);
+        sliderBudget.setPaintTicks(true);
+        sliderBudget.setMajorTickSpacing(4);
+        sliderBudget.setMinorTickSpacing(1);
+        lblBudgetValue = new JLabel(formatBytes(budgetBytes()));
+        lblBudgetValue.setFont(lblBudgetValue.getFont().deriveFont(Font.BOLD));
+        sliderBudget.addChangeListener(e -> {
+            lblBudgetValue.setText(formatBytes(budgetBytes()));
+            updatePlanPreview();
+        });
+        lblPlanPreview = new JLabel(" ");
+
+        addRow(p, 0, "Algorithm", comboAlgo);
+        addRow(p, 1, "Scratch budget S", sliderBudget, lblBudgetValue);
+        addRow(p, 2, "Strassen cutoff", comboCutoff);
+        addWide(p, 3, lblPlanPreview);
+        addWide(p, 4, small("S counts scratch only: A, B and C are storage and are not counted."));
+        return p;
+    }
+
+    /** 3 · Measurement protocol: the controlled parameters. */
+    private JPanel buildProtocolGroup() {
+        JPanel p = group("3 · Measurement protocol  (controls)");
+        spinWarmups = new JSpinner(new SpinnerNumberModel(2, 0, 10, 1));
+        spinWarmups.setToolTipText("Untimed runs before measuring, so the JIT compiler has warmed up.");
+        spinTrials = new JSpinner(new SpinnerNumberModel(5, 1, 25, 1));
+        spinTrials.setToolTipText("Timed runs; the median is reported together with min and max.");
         comboCache = new JComboBox<>(CACHE_LABELS);
         comboCache.setSelectedIndex(2);
         comboCache.setToolTipText("Cache capacity assumed by the analytic memory-traffic model.");
 
-        // Budget on a log2 scale: 2^3 = 8 B ... 2^23 = 8 MiB.
-        sliderBudget = new JSlider(3, 23, 14);
-        sliderBudget.setPreferredSize(new Dimension(200, 26));
-        lblBudgetValue = new JLabel(formatBytes(budgetBytes()));
-        lblBudgetValue.setPreferredSize(new Dimension(70, 18));
-        sliderBudget.addChangeListener(e -> {
-            lblBudgetValue.setText(formatBytes(budgetBytes()));
-            if (!sliderBudget.getValueIsAdjusting() && sliderBudget.isEnabled()) {
-                runSingleExperiment(false, true);
-            }
+        addRow(p, 0, "Warm-up runs", spinWarmups);
+        addRow(p, 1, "Timed trials (median)", spinTrials);
+        addRow(p, 2, "Modelled cache", comboCache);
+        addWide(p, 3, small("Algorithms run one after another on the same A and B."));
+        addWide(p, 4, small("Timer covers the multiplication only (arena allocated before)."));
+        return p;
+    }
+
+    /** 4 · Run and the experiment log. */
+    private JPanel buildRunGroup() {
+        JPanel p = group("4 · Run");
+        JButton btnRun = new JButton("Run selected algorithm");
+        btnRun.setFont(btnRun.getFont().deriveFont(Font.BOLD));
+        btnRun.addActionListener(e -> runSingleExperiment(false));
+        JButton btnAnimate = new JButton("Animate steps");
+        btnAnimate.setToolTipText("Runs the selected algorithm and replays which part of C is being computed.");
+        btnAnimate.addActionListener(e -> runSingleExperiment(true));
+        JButton btnCompareAll = new JButton("Compare all 3");
+        btnCompareAll.setToolTipText("Runs the three algorithms on the same A, B and budget.");
+        btnCompareAll.addActionListener(e -> compareAllAlgorithms());
+        JButton btnExport = new JButton("Export log (CSV)");
+        btnExport.addActionListener(e -> exportCsv());
+        JButton btnClear = new JButton("Clear log");
+        btnClear.addActionListener(e -> {
+            history.clear();
+            tableModel.setRowCount(0);
+            chartPanel.clearResults();
+            lblSummary.setText("Log cleared.");
         });
 
-        JButton btnRun = new JButton("Run");
-        btnRun.setFont(btnRun.getFont().deriveFont(Font.BOLD));
-        btnRun.addActionListener(e -> runSingleExperiment(false, false));
+        GridBagConstraints c = new GridBagConstraints();
+        c.insets = new Insets(3, 6, 3, 6);
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.weightx = 1;
+        c.gridx = 0;
+        c.gridy = 0; p.add(btnRun, c);
+        c.gridy = 1; p.add(btnCompareAll, c);
+        c.gridy = 2; p.add(btnAnimate, c);
+        JPanel logButtons = new JPanel(new GridLayout(1, 2, 4, 0));
+        logButtons.add(btnExport);
+        logButtons.add(btnClear);
+        c.gridy = 3; p.add(logButtons, c);
+        return p;
+    }
 
-        JButton btnAnimate = new JButton("Animate Steps");
-        btnAnimate.addActionListener(e -> runSingleExperiment(true, false));
-
-        JButton btnCompareAll = new JButton("Compare All 3");
-        btnCompareAll.setToolTipText("Runs the three algorithms one after another on the same A and B.");
-        btnCompareAll.addActionListener(e -> compareAllAlgorithms());
-
-        row1.add(new JLabel("A rows:")); row1.add(spinAr);
-        row1.add(new JLabel("A cols:")); row1.add(spinAc);
-        row1.add(new JLabel("B rows:")); row1.add(spinBr);
-        row1.add(new JLabel("B cols:")); row1.add(spinBc);
-        row1.add(btnResize);
-        row1.add(new JLabel("Seed:")); row1.add(spinSeed);
-        row1.add(btnRandom);
-
-        row2.add(new JLabel("Algorithm:")); row2.add(comboAlgo);
-        row2.add(new JLabel("Scratch budget S:")); row2.add(sliderBudget); row2.add(lblBudgetValue);
-        row2.add(new JLabel("Strassen cutoff:")); row2.add(comboCutoff);
-        row2.add(new JLabel("Trials:")); row2.add(spinTrials);
-        row2.add(new JLabel("Model cache:")); row2.add(comboCache);
-
-        row3.add(btnRun);
-        row3.add(btnAnimate);
-        row3.add(btnCompareAll);
-        row3.add(lblShape);
-
-        bar.add(row1);
-        bar.add(row2);
-        bar.add(row3);
-        return bar;
+    private static JLabel small(String text) {
+        JLabel l = new JLabel("<html>" + text + "</html>");
+        l.setFont(l.getFont().deriveFont(Font.PLAIN, 11f));
+        l.setForeground(Color.DARK_GRAY);
+        return l;
     }
 
     private static int intOf(JSpinner s) {
@@ -148,76 +301,155 @@ public class MatrixLabFrame extends JFrame {
         return 1L << sliderBudget.getValue();
     }
 
-    private long modelCacheBytes() {
-        return CACHE_BYTES[comboCache.getSelectedIndex()];
-    }
-
     private MatrixAlgo.Settings currentSettings() {
         MatrixAlgo.Settings st = new MatrixAlgo.Settings();
         st.strassenCutoff = Integer.parseInt((String) comboCutoff.getSelectedItem());
-        st.warmups = 2;
+        st.warmups = intOf(spinWarmups);
         st.trials = intOf(spinTrials);
-        st.modelCacheBytes = modelCacheBytes();
+        st.modelCacheBytes = CACHE_BYTES[comboCache.getSelectedIndex()];
         return st;
     }
 
-    private JSplitPane buildCenterWorkspace() {
-        JPanel matricesPanel = new JPanel(new GridLayout(1, 3, 10, 0));
+    /** Shows what the chosen budget implies for the chosen algorithm, before anything runs. */
+    private void updatePlanPreview() {
+        if (lblPlanPreview == null || currentA == null) return;
+        try {
+            MatrixAlgo.validateShapes(currentA, currentB);
+            MatrixAlgo.Plan plan = MatrixAlgo.plan((String) comboAlgo.getSelectedItem(),
+                    currentA.rows, currentA.cols, currentB.cols, budgetBytes(),
+                    Integer.parseInt((String) comboCutoff.getSelectedItem()));
+            lblPlanPreview.setForeground(Color.BLACK);
+            lblPlanPreview.setText("<html><b>Plan:</b> " + plan.description + "<br><b>Scratch needed:</b> "
+                    + formatBytes(plan.scratchBytes) + " ≤ S = " + formatBytes(budgetBytes()) + "</html>");
+        } catch (IllegalArgumentException ex) {
+            lblPlanPreview.setForeground(BAD_RED);
+            lblPlanPreview.setText("<html>" + ex.getMessage() + "</html>");
+        }
+    }
+
+    // --------------------------------------------------------------------- workspace
+
+    private JSplitPane buildWorkspace() {
+        JPanel matricesPanel = new JPanel(new GridLayout(1, 3, 8, 0));
         gridAWrapper = new JPanel(new BorderLayout());
         gridBWrapper = new JPanel(new BorderLayout());
         gridCWrapper = new JPanel(new BorderLayout());
-
         matricesPanel.add(new JScrollPane(gridAWrapper));
         matricesPanel.add(new JScrollPane(gridBWrapper));
         matricesPanel.add(new JScrollPane(gridCWrapper));
 
         JPanel leftContainer = new JPanel(new BorderLayout(4, 4));
         leftContainer.add(matricesPanel, BorderLayout.CENTER);
-        lblStepStatus = new JLabel("Tip: Click any cell in Matrix C or press 'Animate Steps' to highlight active calculation region.");
-        lblStepStatus.setBorder(BorderFactory.createEmptyBorder(4, 8, 4, 8));
+        lblStepStatus = new JLabel(" ");
+        lblStepStatus.setBorder(BorderFactory.createEmptyBorder(2, 8, 2, 8));
         leftContainer.add(lblStepStatus, BorderLayout.SOUTH);
 
         chartPanel = new LiveChartPanel();
+        JSplitPane top = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftContainer, chartPanel);
+        top.setResizeWeight(0.64);
 
-        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftContainer, chartPanel);
-        split.setResizeWeight(0.66);
-        return split;
+        JSplitPane all = new JSplitPane(JSplitPane.VERTICAL_SPLIT, top, buildResultsPanel());
+        all.setResizeWeight(0.62);
+        return all;
     }
 
-    private JPanel buildBottomPanel() {
-        JPanel bottom = new JPanel(new BorderLayout(6, 6));
-        bottom.setPreferredSize(new Dimension(1200, 230));
-        bottom.setBorder(BorderFactory.createEmptyBorder(0, 8, 8, 8));
+    private JPanel buildResultsPanel() {
+        JPanel p = new JPanel(new BorderLayout(4, 4));
+        p.setBorder(BorderFactory.createEmptyBorder(0, 6, 6, 6));
 
-        lblMetrics = new JLabel("<html>Measured Evidence — Runtime: - | Scratch peak: - | Traffic estimate: - | Numerical Error: -</html>");
-        lblMetrics.setFont(new Font("SansSerif", Font.BOLD, 12));
-        lblMetrics.setPreferredSize(new Dimension(1200, 52));
-        bottom.add(lblMetrics, BorderLayout.NORTH);
+        lblSummary = new JLabel("No run yet. Pick a strategy and a budget, then press Run.");
+        lblSummary.setFont(new Font("SansSerif", Font.BOLD, 13));
+        p.add(lblSummary, BorderLayout.NORTH);
+
+        tableModel = new DefaultTableModel(COLUMNS, 0) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        table = new JTable(tableModel) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public String getToolTipText(java.awt.event.MouseEvent e) {
+                int r = rowAtPoint(e.getPoint()), c = columnAtPoint(e.getPoint());
+                return (r < 0 || c < 0) ? null : String.valueOf(getValueAt(r, c));
+            }
+        };
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        table.setRowHeight(20);
+        int[] widths = {30, 160, 110, 70, 80, 430, 150, 80, 110, 150, 90, 70, 90, 90};
+        for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+        table.getColumnModel().getColumn(6).setCellRenderer(new DefaultTableCellRenderer() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
+                Component comp = super.getTableCellRendererComponent(t, v, sel, foc, r, c);
+                String s = String.valueOf(v);
+                if (!sel) comp.setForeground(s.startsWith("EXACT") ? OK_GREEN : s.startsWith("WITHIN") ? WARN_AMBER : BAD_RED);
+                return comp;
+            }
+        });
 
         txtTrace = new JTextArea();
         txtTrace.setEditable(false);
         txtTrace.setFont(new Font("Monospaced", Font.PLAIN, 12));
-        JScrollPane traceScroll = new JScrollPane(txtTrace);
-        traceScroll.setBorder(new TitledBorder("Plan and Computation Trace"));
-        bottom.add(traceScroll, BorderLayout.CENTER);
 
-        return bottom;
+        JTextArea txtMethod = new JTextArea(methodText());
+        txtMethod.setEditable(false);
+        txtMethod.setLineWrap(true);
+        txtMethod.setWrapStyleWord(true);
+        txtMethod.setFont(new Font("Monospaced", Font.PLAIN, 12));
+
+        JTabbedPane tabs = new JTabbedPane();
+        tabs.addTab("Experiment log", new JScrollPane(table));
+        tabs.addTab("Plan and computation trace", new JScrollPane(txtTrace));
+        tabs.addTab("Method and environment", new JScrollPane(txtMethod));
+        p.add(tabs, BorderLayout.CENTER);
+        return p;
     }
 
-    // ------------------------------------------------------------------ matrices
+    private static String methodText() {
+        Runtime rt = Runtime.getRuntime();
+        return String.join("\n",
+            "PROBLEM      C = A·B with A (m×k) and B (k×n), dense, row-major double[]. If the inner dimensions differ the run is rejected.",
+            "DATA         Integers in [-9, 9] from java.util.Random(seed): the same seed gives the same A and B, and every algorithm",
+            "             receives the very same A and B. Cells edited by hand are marked 'edited' in the log.",
+            "VARIABLES    Independent: algorithm, scratch budget S, Strassen cutoff, shape.  Controlled: seed, warm-up, trials, one thread.",
+            "SCRATCH      Every temporary buffer except A, B and C is taken from one arena of at most S bytes (8 bytes per double;",
+            "             JVM object headers are not counted). 'Scratch peak' is the arena's measured high-water mark. Exceeding S is",
+            "             impossible: the arena throws instead. Parameters (panel width, k-chunk, Strassen depth) are derived from S.",
+            "CORRECTNESS  EXACT = identical to the reference. With integer data every partial sum is below 81·k < 2^53, so any summation",
+            "             order is exact. For non-integer data the documented tolerance is max|error| <= "
+                    + MatrixAlgo.RELATIVE_TOLERANCE + " · max(1, max|C_ref|) (WITHIN TOLERANCE).",
+            "RUNTIME      System.nanoTime around the multiplication only (the arena is allocated beforehand). W warm-up runs, then T timed",
+            "             runs; the median is reported with min and max. Algorithms are run sequentially, never in parallel.",
+            "TRAFFIC      Analytic estimate of the bytes moved between memory and a cache of the chosen capacity (64-byte lines, LRU,",
+            "             write-back, no set conflicts). TrafficSimulator replays the real access pattern for a trace-driven check.",
+            "",
+            "ENVIRONMENT  " + System.getProperty("java.vendor") + " " + System.getProperty("java.version") + ", "
+                    + System.getProperty("os.name") + " " + System.getProperty("os.arch") + ", "
+                    + rt.availableProcessors() + " logical CPUs, max heap " + (rt.maxMemory() >> 20) + " MiB");
+    }
+
+    // ---------------------------------------------------------------------- matrices
 
     private void rebuildGrids(int aRows, int aCols, int bRows, int bCols) {
         currentA = new MatrixAlgo.DenseMatrix(aRows, aCols);
         currentB = new MatrixAlgo.DenseMatrix(bRows, bCols);
         currentC = new MatrixAlgo.DenseMatrix(aRows, bCols);
 
-        boolean compatible = aCols == bRows;
-        if (compatible) {
-            lblShape.setForeground(new Color(25, 135, 84));
-            lblShape.setText(String.format("A %dx%d · B %dx%d → C %dx%d  ✓", aRows, aCols, bRows, bCols, aRows, bCols));
+        if (aCols == bRows) {
+            lblShape.setForeground(OK_GREEN);
+            lblShape.setText(String.format("<html>✓ compatible: %d×%d · %d×%d → C is %d×%d</html>",
+                    aRows, aCols, bRows, bCols, aRows, bCols));
         } else {
-            lblShape.setForeground(new Color(180, 40, 40));
-            lblShape.setText(String.format("A %dx%d · B %dx%d  ✗ cols of A (%d) ≠ rows of B (%d): Run will reject this", aRows, aCols, bRows, bCols, aCols, bRows));
+            lblShape.setForeground(BAD_RED);
+            lblShape.setText(String.format("<html>✗ incompatible: columns of A (%d) ≠ rows of B (%d). Run will reject this.</html>",
+                    aCols, bRows));
         }
 
         gridAWrapper.removeAll();
@@ -228,9 +460,9 @@ public class MatrixLabFrame extends JFrame {
         isHeatmapMode = maxDim > GRID_THRESHOLD;
         String modeTag = isHeatmapMode ? " [Heatmap View]" : " [Editable Grid]";
 
-        gridAWrapper.setBorder(new TitledBorder("Matrix A (" + aRows + "x" + aCols + ")" + modeTag));
-        gridBWrapper.setBorder(new TitledBorder("Matrix B (" + bRows + "x" + bCols + ")" + modeTag));
-        gridCWrapper.setBorder(new TitledBorder("Output C (" + aRows + "x" + bCols + ")" + modeTag));
+        gridAWrapper.setBorder(new TitledBorder("A (" + aRows + "×" + aCols + ") · input" + modeTag));
+        gridBWrapper.setBorder(new TitledBorder("B (" + bRows + "×" + bCols + ") · input" + modeTag));
+        gridCWrapper.setBorder(new TitledBorder("C (" + aRows + "×" + bCols + ") · output" + modeTag));
 
         if (isHeatmapMode) {
             fieldsA = fieldsB = fieldsC = null;
@@ -251,17 +483,10 @@ public class MatrixLabFrame extends JFrame {
             fieldsC = createGrid(gridCWrapper, aRows, bCols, false, true);
         }
 
-        resetOutputs();
+        chartPanel.clearResults();
+        lblStepStatus.setText("Tip: click a cell of C, or use 'Animate steps', to see which row of A and column of B it uses.");
         revalidate();
         repaint();
-    }
-
-    /** Results belong to the matrices they were computed from, so they are cleared when A or B change. */
-    private void resetOutputs() {
-        chartPanel.clearResults();
-        lblMetrics.setText("<html>Measured Evidence — Runtime: - | Scratch peak: - | Traffic estimate: - | Numerical Error: -</html>");
-        txtTrace.setText("");
-        lblStepStatus.setText("Tip: Click any cell in Matrix C or press 'Animate Steps' to highlight active calculation region.");
     }
 
     private JTextField[][] createGrid(JPanel wrapper, int rows, int cols, boolean editable, boolean isResult) {
@@ -301,10 +526,13 @@ public class MatrixLabFrame extends JFrame {
 
     /** Bounded integers in [-9, 9] drawn from the seed: the same seed always yields the same A and B. */
     private void fillRandomMatrices() {
-        Random rnd = new Random(((Number) spinSeed.getValue()).longValue());
-        for (int i = 0; i < currentA.data.length; i++) currentA.data[i] = rnd.nextInt(19) - 9;
-        for (int i = 0; i < currentB.data.length; i++) currentB.data[i] = rnd.nextInt(19) - 9;
+        seededWith = ((Number) spinSeed.getValue()).longValue();
+        Random rnd = new Random(seededWith);
+        MatrixAlgo.fillRandomInts(currentA, rnd);
+        MatrixAlgo.fillRandomInts(currentB, rnd);
         for (int i = 0; i < currentC.data.length; i++) currentC.data[i] = 0.0;
+        seededA = currentA.data.clone();
+        seededB = currentB.data.clone();
 
         if (isHeatmapMode) {
             heatmapA.setMatrix(currentA);
@@ -319,7 +547,7 @@ public class MatrixLabFrame extends JFrame {
                 for (int c = 0; c < currentC.cols; c++) fieldsC[r][c].setText("0.00");
         }
         clearHighlights();
-        resetOutputs();
+        chartPanel.clearResults(); // the chart compares algorithms on the current A and B only
     }
 
     private void syncInputsFromUI() {
@@ -342,6 +570,12 @@ public class MatrixLabFrame extends JFrame {
                 }
             }
         }
+    }
+
+    /** "seed 42" while A and B are exactly what the seed generates, otherwise "edited". */
+    private String dataLabel() {
+        boolean same = Arrays.equals(seededA, currentA.data) && Arrays.equals(seededB, currentB.data);
+        return same ? "seed " + seededWith : "edited";
     }
 
     private void writeMatrixC(MatrixAlgo.DenseMatrix C) {
@@ -383,53 +617,68 @@ public class MatrixLabFrame extends JFrame {
         lblStepStatus.setText(statusText);
     }
 
-    // ----------------------------------------------------------------- running
-
-    private String metricsText(MatrixAlgo.RunResult res) {
-        return String.format(
-            "<html>Measured Evidence [%s] — Runtime: %s (median of %d, min %s, max %s) | Scratch peak: %s / budget %s | "
-                + "Traffic est.: %s (model cache %s) | Max error vs reference: %.3e<br/>Plan: %s</html>",
-            res.algoName, formatNanos(res.runtimeNanos), res.trials,
-            formatNanos(res.runtimeMinNanos), formatNanos(res.runtimeMaxNanos),
-            formatBytes(res.scratchBytes), formatBytes(res.budgetBytes),
-            formatBytes(res.trafficModelBytes), formatBytes(res.modelCacheBytes),
-            res.numericalError, res.plan);
-    }
+    // ------------------------------------------------------------------------ running
 
     private static String formatNanos(long ns) {
-        if (ns >= 1_000_000_000L) return String.format("%.2f s", ns / 1e9);
-        if (ns >= 1_000_000L) return String.format("%.2f ms", ns / 1e6);
-        return String.format("%.1f µs", ns / 1e3);
+        if (ns >= 1_000_000_000L) return String.format(Locale.ROOT, "%.2f s", ns / 1e9);
+        if (ns >= 1_000_000L) return String.format(Locale.ROOT, "%.2f ms", ns / 1e6);
+        return String.format(Locale.ROOT, "%.1f µs", ns / 1e3);
     }
 
     private static String formatBytes(long bytes) {
         return LiveChartPanel.formatBytes(bytes);
     }
 
+    private static String verdictText(MatrixAlgo.RunResult r) {
+        switch (r.verdict()) {
+            case EXACT: return "EXACT ✓";
+            case WITHIN_TOLERANCE: return "WITHIN TOLERANCE ✓";
+            default: return "MISMATCH ✗";
+        }
+    }
+
     /** Rejects incompatible shapes with a clear message. Returns false if the run must not start. */
-    private boolean checkShapes(boolean quiet) {
+    private boolean checkShapes() {
         try {
             MatrixAlgo.validateShapes(currentA, currentB);
             return true;
         } catch (IllegalArgumentException ex) {
-            if (quiet) {
-                lblStepStatus.setText("Rejected: " + ex.getMessage());
-            } else {
-                JOptionPane.showMessageDialog(this, ex.getMessage(), "Incompatible shapes", JOptionPane.ERROR_MESSAGE);
-            }
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Incompatible shapes", JOptionPane.ERROR_MESSAGE);
             return false;
         }
     }
 
-    private void runSingleExperiment(boolean animate, boolean fromSlider) {
+    private void record(MatrixAlgo.RunResult res, int m, int k, int n, String data, int warmups) {
+        Record rec = new Record(history.size() + 1, res, m, k, n, data, warmups);
+        history.add(rec);
+        double ratio = res.budgetBytes > 0 ? 100.0 * res.scratchBytes / res.budgetBytes : 0.0;
+        tableModel.addRow(new Object[]{
+            rec.id, res.algoName, m + "×" + k + "×" + n, data, formatBytes(res.budgetBytes), res.plan,
+            verdictText(res), String.format(Locale.ROOT, "%.3e", res.numericalError),
+            formatNanos(res.runtimeNanos), formatNanos(res.runtimeMinNanos) + " – " + formatNanos(res.runtimeMaxNanos),
+            formatBytes(res.scratchBytes), String.format(Locale.ROOT, "%.1f%%", ratio),
+            formatBytes(res.trafficModelBytes), formatBytes(res.modelCacheBytes)
+        });
+        table.scrollRectToVisible(table.getCellRect(tableModel.getRowCount() - 1, 0, true));
+    }
+
+    private String summaryOf(MatrixAlgo.RunResult res) {
+        return String.format(Locale.ROOT,
+            "[%s]  %s  ·  %s (median of %d)  ·  scratch peak %s of S = %s  ·  traffic est. %s",
+            res.algoName, verdictText(res), formatNanos(res.runtimeNanos), res.trials,
+            formatBytes(res.scratchBytes), formatBytes(res.budgetBytes), formatBytes(res.trafficModelBytes));
+    }
+
+    private void runSingleExperiment(boolean animate) {
         try {
             syncInputsFromUI();
-            if (!checkShapes(fromSlider)) return;
+            if (!checkShapes()) return;
             final MatrixAlgo.DenseMatrix matA = currentA;
             final MatrixAlgo.DenseMatrix matB = currentB;
             final String algo = (String) comboAlgo.getSelectedItem();
             final long budget = budgetBytes();
             final MatrixAlgo.Settings settings = currentSettings();
+            final String data = dataLabel();
             final long ops = (long) matA.rows * matA.cols * matB.cols;
             final boolean recordTrace = ops <= 5000;
 
@@ -461,7 +710,8 @@ public class MatrixLabFrame extends JFrame {
                                 : "[Trace suppressed for large matrix (" + ops + " ops) to preserve accurate runtime measurement]"));
                         txtTrace.setCaretPosition(0);
 
-                        lblMetrics.setText(metricsText(res));
+                        record(res, matA.rows, matA.cols, matB.cols, data, settings.warmups);
+                        lblSummary.setText(summaryOf(res));
                         chartPanel.updateResult(res);
 
                         if (animate && !payload.steps.isEmpty()) {
@@ -492,12 +742,13 @@ public class MatrixLabFrame extends JFrame {
     private void compareAllAlgorithms() {
         try {
             syncInputsFromUI();
-            if (!checkShapes(false)) return;
+            if (!checkShapes()) return;
             final MatrixAlgo.DenseMatrix matA = currentA;
             final MatrixAlgo.DenseMatrix matB = currentB;
             final long budget = budgetBytes();
             final MatrixAlgo.Settings settings = currentSettings();
             final String selectedAlgo = (String) comboAlgo.getSelectedItem();
+            final String data = dataLabel();
             final long ops = (long) matA.rows * matA.cols * matB.cols;
             final boolean recordTrace = ops <= 5000;
 
@@ -526,11 +777,15 @@ public class MatrixLabFrame extends JFrame {
                     try {
                         Map<String, MatrixAlgo.RunResult> results = get();
                         StringBuilder summaryTrace = new StringBuilder();
+                        MatrixAlgo.RunResult fastest = null;
 
+                        chartPanel.clearResults(); // a comparison is only meaningful within one configuration
                         for (Map.Entry<String, MatrixAlgo.RunResult> entry : results.entrySet()) {
                             String algo = entry.getKey();
                             MatrixAlgo.RunResult res = entry.getValue();
                             chartPanel.updateResult(res);
+                            record(res, matA.rows, matA.cols, matB.cols, data, settings.warmups);
+                            if (fastest == null || res.runtimeNanos < fastest.runtimeNanos) fastest = res;
 
                             summaryTrace.append("=== ").append(algo).append(" ===\nPlan: ").append(res.plan).append('\n');
                             if (recordTrace) {
@@ -540,7 +795,6 @@ public class MatrixLabFrame extends JFrame {
 
                             if (algo.equals(selectedAlgo)) {
                                 writeMatrixC(res.C);
-                                lblMetrics.setText(metricsText(res));
                             }
                         }
 
@@ -550,6 +804,9 @@ public class MatrixLabFrame extends JFrame {
                         }
                         txtTrace.setText(summaryTrace.toString());
                         txtTrace.setCaretPosition(0);
+                        lblSummary.setText(String.format(Locale.ROOT,
+                            "Compared 3 algorithms on the same A, B and S = %s  ·  fastest: %s (%s)  ·  see the experiment log for correctness, scratch and traffic",
+                            formatBytes(budget), fastest.algoName, formatNanos(fastest.runtimeNanos)));
                         lblStepStatus.setText("Comparison completed for all 3 algorithms (same A and B).");
                     } catch (Exception ex) {
                         showExecutionError(ex);
@@ -564,26 +821,49 @@ public class MatrixLabFrame extends JFrame {
         }
     }
 
-    private void setControlsEnabled(boolean enabled) {
-        spinAr.setEnabled(enabled);
-        spinAc.setEnabled(enabled);
-        spinBr.setEnabled(enabled);
-        spinBc.setEnabled(enabled);
-        spinSeed.setEnabled(enabled);
-        spinTrials.setEnabled(enabled);
-        comboAlgo.setEnabled(enabled);
-        comboCutoff.setEnabled(enabled);
-        comboCache.setEnabled(enabled);
-        sliderBudget.setEnabled(enabled);
-        setButtonsEnabledRecursive(getContentPane(), enabled);
+    private void exportCsv() {
+        if (history.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "The experiment log is empty.", "Export", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        JFileChooser fc = new JFileChooser();
+        fc.setSelectedFile(new File("matrix_lab_log.csv"));
+        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("id,algorithm,m,k,n,data,budget_bytes,plan,verdict,max_error,runtime_median_ns,runtime_min_ns,runtime_max_ns,")
+          .append("trials,warmups,scratch_peak_bytes,traffic_model_bytes,model_cache_bytes\n");
+        for (Record r : history) {
+            MatrixAlgo.RunResult x = r.res;
+            sb.append(r.id).append(',').append(csv(x.algoName)).append(',').append(r.m).append(',').append(r.k).append(',')
+              .append(r.n).append(',').append(csv(r.data)).append(',').append(x.budgetBytes).append(',').append(csv(x.plan))
+              .append(',').append(x.verdict()).append(',').append(String.format(Locale.ROOT, "%.6e", x.numericalError))
+              .append(',').append(x.runtimeNanos).append(',').append(x.runtimeMinNanos).append(',').append(x.runtimeMaxNanos)
+              .append(',').append(x.trials).append(',').append(r.warmups).append(',').append(x.scratchBytes)
+              .append(',').append(x.trafficModelBytes).append(',').append(x.modelCacheBytes).append('\n');
+        }
+        try {
+            Files.write(fc.getSelectedFile().toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+            lblSummary.setText("Exported " + history.size() + " rows to " + fc.getSelectedFile().getName());
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Export failed", JOptionPane.ERROR_MESSAGE);
+        }
     }
 
-    private void setButtonsEnabledRecursive(Container container, boolean enabled) {
+    private static String csv(String s) {
+        return "\"" + s.replace("\"", "\"\"") + "\"";
+    }
+
+    private void setControlsEnabled(boolean enabled) {
+        setEnabledRecursive(getContentPane(), enabled);
+    }
+
+    /** Enables or disables inputs and buttons, but never the result views (table, trace, charts, matrices). */
+    private void setEnabledRecursive(Container container, boolean enabled) {
         for (Component c : container.getComponents()) {
-            if (c instanceof JButton) {
+            if (c instanceof JButton || c instanceof JSpinner || c instanceof JComboBox || c instanceof JSlider) {
                 c.setEnabled(enabled);
-            } else if (c instanceof Container) {
-                setButtonsEnabledRecursive((Container) c, enabled);
+            } else if (c instanceof Container && !(c instanceof JTable) && !(c instanceof JTextField)) {
+                setEnabledRecursive((Container) c, enabled);
             }
         }
     }

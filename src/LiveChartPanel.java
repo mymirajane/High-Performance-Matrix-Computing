@@ -4,6 +4,7 @@ import java.util.Map;
 import javax.swing.*;
 
 public class LiveChartPanel extends JPanel {
+    private static final long serialVersionUID = 1L;
     private static final int CHART_RUNTIME = 0;
     private static final int CHART_SCRATCH = 1;
     private static final int CHART_TRAFFIC = 2;
@@ -37,12 +38,28 @@ public class LiveChartPanel extends JPanel {
         int h = getHeight();
         int padX = 16;
         int gap = 12;
-        int chartH = Math.max(80, (h - 36 - 2 * gap) / 3);
+        int chartH = Math.max(80, (h - 36 - 20 - 2 * gap) / 3);
         int chartW = Math.max(120, w - 2 * padX);
 
         drawBarChart(g2, padX, 24, chartW, chartH, "Runtime (median)", CHART_RUNTIME);
         drawBarChart(g2, padX, 24 + chartH + gap, chartW, chartH, "Scratch peak vs Budget", CHART_SCRATCH);
         drawBarChart(g2, padX, 24 + 2 * (chartH + gap), chartW, chartH, "Memory traffic estimate (model)", CHART_TRAFFIC);
+        drawCaption(g2, padX, 24 + 3 * chartH + 2 * gap + 16);
+    }
+
+    /** States the configuration behind the bars: bars from different budgets must not be compared by eye. */
+    private void drawCaption(Graphics2D g2, int x, int y) {
+        if (latestResults.isEmpty()) return;
+        java.util.Set<Long> budgets = new java.util.TreeSet<>();
+        for (MatrixAlgo.RunResult r : latestResults.values()) budgets.add(r.budgetBytes);
+        g2.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        if (budgets.size() == 1) {
+            g2.setColor(Color.DARK_GRAY);
+            g2.drawString("Latest run of each algorithm, all with S = " + formatBytes(budgets.iterator().next()), x, y);
+        } else {
+            g2.setColor(new Color(176, 112, 0));
+            g2.drawString("Bars use different budgets S: compare them in the experiment log", x, y);
+        }
     }
 
     private static double valueOf(MatrixAlgo.RunResult r, int chart) {
@@ -155,10 +172,16 @@ public class LiveChartPanel extends JPanel {
         return String.format("%.1f µs", micros);
     }
 
+    /** Binary units (KiB = 1024 B), the convention used throughout the report. */
     static String formatBytes(long bytes) {
-        if (bytes >= 1024L * 1024L * 1024L) return String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
-        if (bytes >= 1024L * 1024L) return String.format("%.1f MB", bytes / (1024.0 * 1024.0));
-        if (bytes >= 1024L) return String.format("%.1f KB", bytes / 1024.0);
+        if (bytes >= 1024L * 1024L * 1024L) return trim(bytes / (1024.0 * 1024.0 * 1024.0)) + " GiB";
+        if (bytes >= 1024L * 1024L) return trim(bytes / (1024.0 * 1024.0)) + " MiB";
+        if (bytes >= 1024L) return trim(bytes / 1024.0) + " KiB";
         return bytes + " B";
+    }
+
+    private static String trim(double v) {
+        String s = String.format(java.util.Locale.ROOT, "%.2f", v);
+        return s.indexOf('.') < 0 ? s : s.replaceAll("0+$", "").replaceAll("\\.$", "");
     }
 }
