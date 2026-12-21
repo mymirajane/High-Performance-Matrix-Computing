@@ -358,10 +358,7 @@ public class MatrixAlgo {
                     s.dot(A.data, aRow, B.data, j, n, k);
                     s.write(C.data, cRow + j, 1, 1);
                 }
-                double sum = 0.0;
-                for (int t = 0; t < k; t++) {
-                    sum += A.data[aRow + t] * B.data[t * n + j]; // Stride n on B
-                }
+                double sum = dotStrided(A.data, aRow, B.data, j, n, k); // stride n on B
                 C.data[cRow + j] = sum;
                 if (trace != null) {
                     trace.append(String.format("C[%d][%d] = %.4f (stride-n access on B col %d)\n", i, j, sum, j));
@@ -372,6 +369,42 @@ public class MatrixAlgo {
             }
         }
         return C;
+    }
+
+    // ------------------------------------------------------------ inner kernels
+    //
+    // The hot loops live in these tiny methods on purpose. The drivers around them carry the
+    // optional trace / listener / access-sink branches used by the GUI and by the cache
+    // simulator; if the loops were inlined into those large methods, the code the JIT produces
+    // would depend on which branches its profile happened to see, and identical work was
+    // measured to run up to 1.6x faster or slower from one JVM start to the next. Kept small
+    // and instrumentation-free, every algorithm's kernel is compiled the same way in every run.
+    // The summation order is t = 0, 1, 2, ... exactly as in the textbook loop, so results are
+    // bit-for-bit the same as before.
+
+    /** sum over t of a[ao + t] * b[bo + t * bs] (the reference loop walks B with stride n). */
+    private static double dotStrided(double[] a, int ao, double[] b, int bo, int bs, int len) {
+        double sum = 0.0;
+        for (int t = 0; t < len; t++) {
+            sum += a[ao + t] * b[bo + t * bs];
+        }
+        return sum;
+    }
+
+    /** sum over t of a[ao + t] * w[wo + t]: both operands contiguous. */
+    private static double dotContiguous(double[] a, int ao, double[] w, int wo, int len) {
+        double sum = 0.0;
+        for (int t = 0; t < len; t++) {
+            sum += a[ao + t] * w[wo + t];
+        }
+        return sum;
+    }
+
+    /** dst[dstOff + t] = src[srcOff + t * stride] for t in [0, len): gathers one column of B. */
+    private static void copyStrided(double[] src, int srcOff, int stride, double[] dst, int dstOff, int len) {
+        for (int t = 0; t < len; t++) {
+            dst[dstOff + t] = src[srcOff + t * stride];
+        }
     }
 
     // ----------------------------------------------------------- column packing
@@ -402,9 +435,7 @@ public class MatrixAlgo {
                         s.read(B.data, srcCol, n, k);
                         s.write(W, dstBase, 1, k);
                     }
-                    for (int t = 0; t < k; t++) {
-                        W[dstBase + t] = B.data[t * n + srcCol];
-                    }
+                    copyStrided(B.data, srcCol, n, W, dstBase, k);
                 }
                 if (trace != null) {
                     trace.append(String.format("  Packed B cols [%d..%d) into contiguous buffer\n", j0, j0 + panelCols));
@@ -418,11 +449,7 @@ public class MatrixAlgo {
                             s.dot(A.data, aRow, W, bCol, 1, k);
                             s.write(C.data, cRow + j0 + c, 1, 1);
                         }
-                        double sum = 0.0;
-                        for (int t = 0; t < k; t++) {
-                            sum += A.data[aRow + t] * W[bCol + t]; // Stride 1
-                        }
-                        C.data[cRow + j0 + c] = sum;
+                        C.data[cRow + j0 + c] = dotContiguous(A.data, aRow, W, bCol, k); // stride 1
                     }
                 }
                 if (listener != null) {
@@ -444,20 +471,14 @@ public class MatrixAlgo {
                         s.read(B.data, t0 * n + j, n, len);
                         s.write(W, base, 1, len);
                     }
-                    for (int dt = 0; dt < len; dt++) {
-                        W[base + dt] = B.data[(t0 + dt) * n + j];
-                    }
+                    copyStrided(B.data, t0 * n + j, n, W, base, len);
                     for (int i = 0; i < m; i++) {
                         int aBase = i * k + t0;
                         if (s != null) {
                             s.dot(A.data, aBase, W, base, 1, len);
                             s.rmw(C.data, i * n + j, 1, 1);
                         }
-                        double sum = 0.0;
-                        for (int dt = 0; dt < len; dt++) {
-                            sum += A.data[aBase + dt] * W[base + dt];
-                        }
-                        C.data[i * n + j] += sum;
+                        C.data[i * n + j] += dotContiguous(A.data, aBase, W, base, len);
                     }
                     if (trace != null) {
                         trace.append(String.format("  Col %d, k-chunk [%d..%d) accumulated into C[0..%d][%d]\n",
