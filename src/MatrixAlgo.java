@@ -158,11 +158,16 @@ public class MatrixAlgo {
         }
 
         public Verdict verdict() {
-            if (numericalError == 0.0) return Verdict.EXACT;
-            if (integerData) return Verdict.MISMATCH;
-            return numericalError <= RELATIVE_TOLERANCE * Math.max(1.0, referenceMaxAbs)
-                    ? Verdict.WITHIN_TOLERANCE : Verdict.MISMATCH;
+            return verdictOf(numericalError, integerData, referenceMaxAbs);
         }
+    }
+
+    /** The correctness criterion described at {@link Verdict}. */
+    public static Verdict verdictOf(double maxError, boolean integerData, double referenceMaxAbs) {
+        if (maxError == 0.0) return Verdict.EXACT;
+        if (integerData) return Verdict.MISMATCH;
+        return maxError <= RELATIVE_TOLERANCE * Math.max(1.0, referenceMaxAbs)
+                ? Verdict.WITHIN_TOLERANCE : Verdict.MISMATCH;
     }
 
     public static boolean isIntegerValued(DenseMatrix M) {
