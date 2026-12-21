@@ -123,14 +123,17 @@ public class BenchRunner {
                 out.flush();
             }
 
-            // Tuning sweep: Strassen cutoff with an ample budget (square shapes only).
+            // Tuning sweep: Strassen cutoff with an ample budget (8 MiB). Squares plus one tall, wide and
+            // deep shape, so that the recursion is also active on rectangular products (with the default
+            // cutoff of 64 a side of 64 cannot be halved, so Strassen would stay at depth 0 there).
             if (!quick) {
-                for (int n : new int[]{256, 512}) {
-                    Shape s = new Shape("cutoff", n, n, n);
-                    System.err.printf("cutoff sweep %d%n", n);
+                int[][] sweepShapes = {{256, 256, 256}, {512, 512, 512}, {512, 128, 64}, {64, 128, 512}, {128, 512, 128}};
+                for (int[] d : sweepShapes) {
+                    Shape s = new Shape("cutoff", d[0], d[1], d[2]);
+                    System.err.printf("cutoff sweep %dx%dx%d%n", s.m, s.k, s.n);
                     Random rnd = new Random(SEED);
-                    MatrixAlgo.DenseMatrix A = MatrixAlgo.fillRandomInts(new MatrixAlgo.DenseMatrix(n, n), rnd);
-                    MatrixAlgo.DenseMatrix B = MatrixAlgo.fillRandomInts(new MatrixAlgo.DenseMatrix(n, n), rnd);
+                    MatrixAlgo.DenseMatrix A = MatrixAlgo.fillRandomInts(new MatrixAlgo.DenseMatrix(s.m, s.k), rnd);
+                    MatrixAlgo.DenseMatrix B = MatrixAlgo.fillRandomInts(new MatrixAlgo.DenseMatrix(s.k, s.n), rnd);
                     MatrixAlgo.DenseMatrix ref = MatrixAlgo.referenceMultiply(A, B, null, null);
                     List<Cfg> cfgs = new ArrayList<>();
                     for (int cutoff : new int[]{16, 32, 64, 128, 256}) {
