@@ -233,7 +233,7 @@ public class MatrixLabFrame extends JFrame {
         // Budget on a log2 scale: 2^3 = 8 B ... 2^23 = 8 MiB.
         sliderBudget = new JSlider(3, 23, 14);
         Hashtable<Integer, JLabel> ticks = new Hashtable<>();
-        int[] at = {3, 11, 17, 23};
+        int[] at = {3, 13, 23};                 // 8 B, 8 KiB, 8 MiB: far enough apart not to overlap on a narrow slider
         for (int e : at) ticks.put(e, new JLabel(formatBytes(1L << e)));
         sliderBudget.setLabelTable(ticks);
         sliderBudget.setPaintLabels(true);
@@ -450,6 +450,9 @@ public class MatrixLabFrame extends JFrame {
         txtMethod.setFont(UiScale.font("Monospaced", Font.PLAIN, 12));
 
         JTabbedPane tabs = new JTabbedPane();
+        // An explicit (non-resource) font keeps every tab, selected or not, at the same size under GTK.
+        Font tabFont = UIManager.getFont("Label.font");
+        if (tabFont != null) tabs.setFont(new Font(tabFont.getFamily(), Font.PLAIN, tabFont.getSize()));
         tabs.addTab("Experiment log", new JScrollPane(table));
         tabs.addTab("Plan and computation trace", new JScrollPane(txtTrace));
         tabs.addTab("Method and environment", new JScrollPane(txtMethod));
