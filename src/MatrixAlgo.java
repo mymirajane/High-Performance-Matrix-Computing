@@ -269,8 +269,10 @@ public class MatrixAlgo {
                     d = maxL == 0
                         ? String.format("L=0: shape %dx%dx%d cannot be split (dimensions must stay even and >= cutoff %d); i-k-j kernel, no scratch",
                                 m, k, n, cutoff)
-                        : String.format("L=0: budget %d B < %d B needed for L=1; i-k-j kernel, no scratch (max useful depth %d)",
-                                budget, scratchElems(m, k, n, 1) * Double.BYTES, maxL);
+                        : String.format("L=0: S = %s is too small for even one Strassen level (needs %s; the deepest useful depth %d needs %s), "
+                                        + "so the plain i-k-j kernel runs and uses 0 B of scratch",
+                                sizeText(budget), sizeText(scratchElems(m, k, n, 1) * Double.BYTES),
+                                maxL, sizeText(scratchElems(m, k, n, maxL) * Double.BYTES));
                 } else {
                     d = String.format("L=%d levels (cutoff %d), leaf %dx%dx%d, scratch %d B (max useful depth %d)",
                             levels, cutoff, m >> levels, k >> levels, n >> levels, bytes, maxLevels(m, k, n, cutoff));
@@ -513,6 +515,13 @@ public class MatrixAlgo {
     }
 
     // ----------------------------------------------------------------- Strassen
+
+    /** "1,500,000 B (1.43 MiB)" - exact bytes plus a human-readable unit (locale independent). */
+    static String sizeText(long bytes) {
+        if (bytes >= (1L << 20)) return String.format(java.util.Locale.ROOT, "%,d B (%.2f MiB)", bytes, bytes / 1048576.0);
+        if (bytes >= (1L << 10)) return String.format(java.util.Locale.ROOT, "%,d B (%.1f KiB)", bytes, bytes / 1024.0);
+        return bytes + " B";
+    }
 
     /** Scratch (in elements) needed for L levels: per level ta (hm*hk) + tb (hk*hn) + p (hm*hn). */
     public static long scratchElems(int m, int k, int n, int levels) {
