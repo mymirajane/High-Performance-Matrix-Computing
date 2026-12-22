@@ -12,7 +12,7 @@ public class LiveChartPanel extends JPanel {
     private final Map<String, MatrixAlgo.RunResult> latestResults = new LinkedHashMap<>();
 
     public LiveChartPanel() {
-        setPreferredSize(new Dimension(380, 560));
+        setPreferredSize(UiScale.dim(380, 560));
         setBackground(Color.WHITE);
         setBorder(BorderFactory.createTitledBorder("Live Performance & Memory Charts"));
     }
@@ -31,11 +31,14 @@ public class LiveChartPanel extends JPanel {
     @Override
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
-        Graphics2D g2 = (Graphics2D) g;
+        Graphics2D g2 = (Graphics2D) g.create();
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
-        int w = getWidth();
-        int h = getHeight();
+        // Logical pixels scaled by the system font ratio (see UiScale).
+        float scale = UiScale.factor();
+        g2.scale(scale, scale);
+        int w = Math.round(getWidth() / scale);
+        int h = Math.round(getHeight() / scale);
         int padX = 16;
         int gap = 12;
         int chartH = Math.max(80, (h - 36 - 20 - 2 * gap) / 3);
@@ -45,6 +48,7 @@ public class LiveChartPanel extends JPanel {
         drawBarChart(g2, padX, 24 + chartH + gap, chartW, chartH, "Scratch peak vs Budget", CHART_SCRATCH);
         drawBarChart(g2, padX, 24 + 2 * (chartH + gap), chartW, chartH, "Memory traffic estimate (model)", CHART_TRAFFIC);
         drawCaption(g2, padX, 24 + 3 * chartH + 2 * gap + 16);
+        g2.dispose();
     }
 
     /** States the configuration behind the bars: bars from different budgets must not be compared by eye. */

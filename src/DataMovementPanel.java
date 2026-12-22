@@ -37,8 +37,8 @@ public class DataMovementPanel extends JPanel {
 
     public DataMovementPanel() {
         setBackground(Color.WHITE);
-        setPreferredSize(new Dimension(600, 205));
-        setMinimumSize(new Dimension(300, 150));
+        setPreferredSize(UiScale.dim(600, 205));
+        setMinimumSize(UiScale.dim(300, 150));
     }
 
     public void setPlan(MatrixAlgo.Plan p, String algorithm) {
@@ -65,7 +65,10 @@ public class DataMovementPanel extends JPanel {
         Graphics2D g = (Graphics2D) g0.create();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-        int w = getWidth(), h = getHeight();
+        // Everything below is laid out in logical pixels; the transform makes it follow the system font size.
+        float scale = UiScale.factor();
+        g.scale(scale, scale);
+        int w = Math.round(getWidth() / scale), h = Math.round(getHeight() / scale);
         MatrixAlgo.Plan p = plan;
         if (p == null) {
             g.setFont(F_TXT);

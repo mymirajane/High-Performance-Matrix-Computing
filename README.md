@@ -71,6 +71,7 @@ Requires a JDK (tested with 21; no external dependencies).
 ```bash
 javac -d bin src/*.java
 java -cp bin Main                  # GUI
+java -Dlab.uiScale=1.5 -cp bin Main   # optional: force the scale of the hand-drawn panels (default: follows the system font size)
 java -cp bin MatrixLabTests        # 75 checks, about 40 s, exit status 1 on failure
 ```
 
@@ -105,5 +106,6 @@ drift of a shared machine affects all configurations equally.
 | `MatrixLabFrame.java`, `LiveChartPanel.java`, `MatrixHeatmapPanel.java`, `Main.java` | GUI |
 | `DataMovementPanel.java` | diagram of the byte budget and of how the chosen plan stores and fetches data |
 | `MatrixIO.java` | reads and writes matrices as CSV / TXT |
+| `UiScale.java`, `WrapLabel.java` | GUI helpers: the hand-drawn panels follow the look-and-feel font size (large system fonts, 4K screens); `WrapLabel` re-measures wrapped text so it is never clipped |
 | `MatrixLabTests.java` | test suite |
 | `BenchRunner.java` | headless experiment runner |

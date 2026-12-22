@@ -140,8 +140,8 @@ public class MatrixHeatmapPanel extends JPanel {
     }
 
     private Rectangle getPlotBounds(MatrixAlgo.DenseMatrix mat) {
-        int pad = 12;
-        int footerH = 26;
+        int pad = UiScale.px(12);
+        int footerH = UiScale.px(26);
         int availW = Math.max(10, getWidth() - 2 * pad);
         int availH = Math.max(10, getHeight() - pad - footerH);
         if (mat == null) return new Rectangle(pad, pad, availW, availH);
@@ -202,7 +202,7 @@ public class MatrixHeatmapPanel extends JPanel {
         }
 
         // 2. Vẽ khung trỏ chuột và thông tin tại thanh đáy
-        int footerY = Math.max(14, getHeight() - 6);
+        int footerY = Math.max(UiScale.px(14), getHeight() - UiScale.px(6));
         if (hoverRow >= 0 && hoverCol >= 0 && hoverRow < mat.rows && hoverCol < mat.cols) {
             int cx = box.x + (int) Math.round(hoverCol * cellW);
             int cy = box.y + (int) Math.round(hoverRow * cellH);
@@ -212,16 +212,16 @@ public class MatrixHeatmapPanel extends JPanel {
             g2.setColor(Color.BLACK);
             g2.drawRect(cx, cy, cw, ch);
 
-            g2.setFont(new Font("Monospaced", Font.BOLD, 11));
+            g2.setFont(UiScale.font("Monospaced", Font.BOLD, 11));
             String info = String.format("[%d, %d] = %.4f (%dx%d)",
                     hoverRow, hoverCol, mat.get(hoverRow, hoverCol), mat.rows, mat.cols);
-            g2.drawString(info, 12, footerY);
+            g2.drawString(info, UiScale.px(12), footerY);
         } else {
             g2.setColor(Color.DARK_GRAY);
-            g2.setFont(new Font("SansSerif", Font.PLAIN, 11));
+            g2.setFont(UiScale.font("SansSerif", Font.PLAIN, 11));
             String base = String.format("Blue: < 0 | White: 0 | Red: > 0 | %dx%d", mat.rows, mat.cols);
             String text = (statusNote == null || statusNote.isEmpty()) ? base : base + " | " + statusNote;
-            g2.drawString(text, 12, footerY);
+            g2.drawString(text, UiScale.px(12), footerY);
         }
     }
 }

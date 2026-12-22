@@ -111,7 +111,8 @@ public class MatrixLabFrame extends JFrame {
     public MatrixLabFrame() {
         super("Interactive Matrix Multiplication Laboratory");
         setDefaultCloseOperation(EXIT_ON_CLOSE);
-        setSize(1420, 920);
+        Dimension screen = Toolkit.getDefaultToolkit().getScreenSize();
+        setSize(Math.min(UiScale.px(1420), screen.width * 96 / 100), Math.min(UiScale.px(920), screen.height * 92 / 100));
         setLocationRelativeTo(null);
         setLayout(new BorderLayout(6, 6));
 
@@ -148,8 +149,17 @@ public class MatrixLabFrame extends JFrame {
         c.anchor = GridBagConstraints.WEST;
         c.gridx = 0;
         p.add(new JLabel(label), c);
+        boolean allButtons = comps.length > 1;
+        for (JComponent comp : comps) allButtons &= comp instanceof JButton;
         JPanel cell = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        for (JComponent comp : comps) cell.add(comp);
+        if (comps.length == 1 && comps[0].getLayout() instanceof BorderLayout) {
+            cell = (JPanel) comps[0];                                     // a BorderLayout row fills the cell
+        } else if (allButtons) {
+            cell = new JPanel(new GridLayout(1, comps.length, 4, 0));     // buttons share the width instead of wrapping out of sight
+            for (JComponent comp : comps) cell.add(comp);
+        } else {
+            for (JComponent comp : comps) cell.add(comp);
+        }
         c.gridx = 1;
         c.fill = GridBagConstraints.HORIZONTAL;
         c.weightx = 1;
@@ -176,7 +186,7 @@ public class MatrixLabFrame extends JFrame {
         spinBr = new JSpinner(new SpinnerNumberModel(4, 1, MAX_DIM, 1));
         spinBc = new JSpinner(new SpinnerNumberModel(3, 1, MAX_DIM, 1));
         spinSeed = new JSpinner(new SpinnerNumberModel(42, 0, Integer.MAX_VALUE, 1));
-        lblShape = new JLabel(" ");
+        lblShape = new WrapLabel(" ");
 
         JButton btnResize = new JButton("Apply shapes");
         btnResize.setToolTipText("Builds A and B with these dimensions and fills them from the seed.");
@@ -185,7 +195,7 @@ public class MatrixLabFrame extends JFrame {
             fillRandomMatrices();
             updatePlanPreview();
         });
-        JButton btnRandom = new JButton("Regenerate data");
+        JButton btnRandom = new JButton("Regenerate");
         btnRandom.setToolTipText("Fills A and B from the seed: the same seed always gives the same matrices.");
         btnRandom.addActionListener(e -> {
             fillRandomMatrices();
@@ -222,7 +232,6 @@ public class MatrixLabFrame extends JFrame {
 
         // Budget on a log2 scale: 2^3 = 8 B ... 2^23 = 8 MiB.
         sliderBudget = new JSlider(3, 23, 14);
-        sliderBudget.setPreferredSize(new Dimension(250, 46));
         Hashtable<Integer, JLabel> ticks = new Hashtable<>();
         int[] at = {3, 11, 17, 23};
         for (int e : at) ticks.put(e, new JLabel(formatBytes(1L << e)));
@@ -231,16 +240,23 @@ public class MatrixLabFrame extends JFrame {
         sliderBudget.setPaintTicks(true);
         sliderBudget.setMajorTickSpacing(4);
         sliderBudget.setMinorTickSpacing(1);
+        // Width is scaled by hand; the height comes from the look-and-feel so tick labels always fit.
+        sliderBudget.setPreferredSize(new Dimension(UiScale.px(250), sliderBudget.getPreferredSize().height));
         lblBudgetValue = new JLabel(formatBytes(budgetBytes()));
         lblBudgetValue.setFont(lblBudgetValue.getFont().deriveFont(Font.BOLD));
         sliderBudget.addChangeListener(e -> {
             lblBudgetValue.setText(formatBytes(budgetBytes()));
             updatePlanPreview();
         });
-        lblPlanPreview = new JLabel(" ");
+        lblPlanPreview = new WrapLabel(" ");
 
         addRow(p, 0, "Algorithm", comboAlgo);
-        addRow(p, 1, "Scratch budget S", sliderBudget, lblBudgetValue);
+        // The slider shrinks with its panel (a FlowLayout cell would clip its right-hand tick label instead).
+        JPanel sliderRow = new JPanel(new BorderLayout(6, 0));
+        sliderRow.add(sliderBudget, BorderLayout.CENTER);
+        sliderRow.add(lblBudgetValue, BorderLayout.EAST);
+        sliderBudget.setMinimumSize(new Dimension(UiScale.px(120), sliderBudget.getPreferredSize().height));
+        addRow(p, 1, "Scratch budget S", sliderRow);
         addRow(p, 2, "Strassen cutoff", comboCutoff);
         addWide(p, 3, lblPlanPreview);
         addWide(p, 4, small("S counts scratch only: A, B and C are storage and are not counted."));
@@ -304,8 +320,8 @@ public class MatrixLabFrame extends JFrame {
     }
 
     private static JLabel small(String text) {
-        JLabel l = new JLabel("<html>" + text + "</html>");
-        l.setFont(l.getFont().deriveFont(Font.PLAIN, 11f));
+        JLabel l = new WrapLabel("<html>" + text + "</html>");
+        l.setFont(l.getFont().deriveFont(Font.PLAIN, l.getFont().getSize2D() * 11f / 12f));
         l.setForeground(Color.DARK_GRAY);
         return l;
     }
@@ -358,7 +374,7 @@ public class MatrixLabFrame extends JFrame {
         matricesPanel.add(new JScrollPane(gridCWrapper));
 
         // The matrices are a compact strip; the freed space shows how the data is stored and fetched.
-        matricesPanel.setPreferredSize(new Dimension(100, 168));
+        matricesPanel.setPreferredSize(UiScale.dim(100, 168));
         dataPanel = new DataMovementPanel();
         JPanel leftStack = new JPanel(new BorderLayout(4, 4));
         leftStack.add(matricesPanel, BorderLayout.NORTH);
@@ -387,7 +403,7 @@ public class MatrixLabFrame extends JFrame {
         p.setBorder(BorderFactory.createEmptyBorder(0, 6, 6, 6));
 
         lblSummary = new JLabel("No run yet. Pick a strategy and a budget, then press Run.");
-        lblSummary.setFont(new Font("SansSerif", Font.BOLD, 13));
+        lblSummary.setFont(UiScale.font("SansSerif", Font.BOLD, 13));
         p.add(lblSummary, BorderLayout.NORTH);
 
         tableModel = new DefaultTableModel(COLUMNS, 0) {
@@ -408,9 +424,9 @@ public class MatrixLabFrame extends JFrame {
             }
         };
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
-        table.setRowHeight(20);
+        table.setRowHeight(Math.max(20, table.getFontMetrics(table.getFont()).getHeight() + 6));
         int[] widths = {30, 160, 110, 70, 80, 430, 150, 80, 110, 150, 90, 70, 90, 90};
-        for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+        for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(UiScale.px(widths[i]));
         table.getColumnModel().getColumn(6).setCellRenderer(new DefaultTableCellRenderer() {
             private static final long serialVersionUID = 1L;
 
@@ -425,13 +441,13 @@ public class MatrixLabFrame extends JFrame {
 
         txtTrace = new JTextArea();
         txtTrace.setEditable(false);
-        txtTrace.setFont(new Font("Monospaced", Font.PLAIN, 12));
+        txtTrace.setFont(UiScale.font("Monospaced", Font.PLAIN, 12));
 
         JTextArea txtMethod = new JTextArea(methodText());
         txtMethod.setEditable(false);
         txtMethod.setLineWrap(true);
         txtMethod.setWrapStyleWord(true);
-        txtMethod.setFont(new Font("Monospaced", Font.PLAIN, 12));
+        txtMethod.setFont(UiScale.font("Monospaced", Font.PLAIN, 12));
 
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Experiment log", new JScrollPane(table));
@@ -519,13 +535,15 @@ public class MatrixLabFrame extends JFrame {
     }
 
     /** Fixed-size cells: a 3x4 matrix stays 3x4 small cells instead of being stretched over the whole panel. */
-    private static final int CELL_W = 44, CELL_H = 24, CELL_GAP = 3;
+    private static int cellW() { return UiScale.px(44); }
+    private static int cellH() { return UiScale.px(24); }
+    private static int cellGap() { return UiScale.px(3); }
 
     private JTextField[][] createGrid(JPanel wrapper, int rows, int cols, boolean editable, boolean isResult) {
-        Font cellFont = new Font("Monospaced", Font.PLAIN, 11);
+        Font cellFont = UiScale.font("Monospaced", Font.PLAIN, 11);
 
-        JPanel p = new JPanel(new GridLayout(rows, cols, CELL_GAP, CELL_GAP));
-        p.setPreferredSize(new Dimension(cols * CELL_W + (cols - 1) * CELL_GAP, rows * CELL_H + (rows - 1) * CELL_GAP));
+        JPanel p = new JPanel(new GridLayout(rows, cols, cellGap(), cellGap()));
+        p.setPreferredSize(new Dimension(cols * cellW() + (cols - 1) * cellGap(), rows * cellH() + (rows - 1) * cellGap()));
         JTextField[][] arr = new JTextField[rows][cols];
         for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
