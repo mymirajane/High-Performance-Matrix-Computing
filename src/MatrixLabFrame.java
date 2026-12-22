@@ -53,6 +53,7 @@ public class MatrixLabFrame extends JFrame {
     private JComboBox<String> comboAlgo, comboCutoff;
     private JSlider sliderBudget;
     private JLabel lblBudgetValue, lblPlanPreview;
+    private JButton btnFitStrassen;
     // ---- 3. Measurement protocol (controls)
     private JSpinner spinWarmups, spinTrials;
     private JComboBox<String> comboCache;
@@ -231,7 +232,7 @@ public class MatrixLabFrame extends JFrame {
         comboCutoff.addActionListener(e -> updatePlanPreview());
 
         // Budget on a log2 scale: 2^3 = 8 B ... 2^23 = 8 MiB.
-        sliderBudget = new JSlider(3, 23, 14);
+        sliderBudget = new JSlider(3, 23, 21);      // starts at 2 MiB, the low end of the brief's 2-8 MB range
         Hashtable<Integer, JLabel> ticks = new Hashtable<>();
         int[] at = {3, 13, 23};                 // 8 B, 8 KiB, 8 MiB: far enough apart not to overlap on a narrow slider
         for (int e : at) ticks.put(e, new JLabel(formatBytes(1L << e)));
@@ -249,6 +250,12 @@ public class MatrixLabFrame extends JFrame {
             updatePlanPreview();
         });
         lblPlanPreview = new WrapLabel(" ");
+        btnFitStrassen = new JButton();
+        btnFitStrassen.setVisible(false);
+        btnFitStrassen.addActionListener(e -> {
+            Object target = btnFitStrassen.getClientProperty("targetExponent");
+            if (target instanceof Integer) sliderBudget.setValue((Integer) target);
+        });
 
         addRow(p, 0, "Algorithm", comboAlgo);
         // The slider shrinks with its panel (a FlowLayout cell would clip its right-hand tick label instead).
@@ -259,7 +266,8 @@ public class MatrixLabFrame extends JFrame {
         addRow(p, 1, "Scratch budget S", sliderRow);
         addRow(p, 2, "Strassen cutoff", comboCutoff);
         addWide(p, 3, lblPlanPreview);
-        addWide(p, 4, small("S counts scratch only: A, B and C are storage and are not counted."));
+        addWide(p, 4, btnFitStrassen);
+        addWide(p, 5, small("S counts scratch only: A, B and C are storage and are not counted."));
         return p;
     }
 
@@ -355,10 +363,32 @@ public class MatrixLabFrame extends JFrame {
             lblPlanPreview.setForeground(Color.BLACK);
             lblPlanPreview.setText("<html><b>Plan:</b> " + plan.description + "<br><b>Scratch needed:</b> "
                     + formatBytes(plan.scratchBytes) + " ≤ S = " + formatBytes(budgetBytes()) + "</html>");
+            offerStrassenBudget(plan);
         } catch (IllegalArgumentException ex) {
+            if (btnFitStrassen != null) btnFitStrassen.setVisible(false);
             if (dataPanel != null) dataPanel.setPlan(null, "");
             lblPlanPreview.setForeground(BAD_RED);
             lblPlanPreview.setText("<html>" + ex.getMessage() + "</html>");
+        }
+    }
+
+    /**
+     * When Strassen cannot recurse only because S is too small, offers a one-click jump to the smallest
+     * slider position (a power of two, up to 8 MiB) that allows one level, so "Scratch 0 B" is never a dead end.
+     */
+    private void offerStrassenBudget(MatrixAlgo.Plan plan) {
+        btnFitStrassen.setVisible(false);
+        if (plan.kind != MatrixAlgo.Kind.STRASSEN || plan.levels != 0) return;
+        int cutoff = Integer.parseInt((String) comboCutoff.getSelectedItem());
+        if (MatrixAlgo.maxLevels(plan.m, plan.k, plan.n, cutoff) == 0) return;      // the shape, not S, is the limit
+        long need = MatrixAlgo.scratchElems(plan.m, plan.k, plan.n, 1) * Double.BYTES;
+        for (int e = sliderBudget.getMinimum(); e <= sliderBudget.getMaximum(); e++) {
+            if ((1L << e) >= need) {
+                btnFitStrassen.putClientProperty("targetExponent", e);
+                btnFitStrassen.setText("Raise S to " + formatBytes(1L << e) + " so Strassen can recurse");
+                btnFitStrassen.setVisible(true);
+                return;
+            }
         }
     }
 

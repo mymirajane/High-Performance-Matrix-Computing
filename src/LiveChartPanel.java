@@ -41,7 +41,7 @@ public class LiveChartPanel extends JPanel {
         int h = Math.round(getHeight() / scale);
         int padX = 16;
         int gap = 12;
-        int chartH = Math.max(80, (h - 36 - 20 - 2 * gap) / 3);
+        int chartH = Math.max(80, (h - 36 - 34 - 2 * gap) / 3);
         int chartW = Math.max(120, w - 2 * padX);
 
         drawBarChart(g2, padX, 24, chartW, chartH, "Runtime (median)", CHART_RUNTIME);
@@ -64,6 +64,28 @@ public class LiveChartPanel extends JPanel {
             g2.setColor(new Color(176, 112, 0));
             g2.drawString("Bars use different budgets S: compare them in the experiment log", x, y);
         }
+        for (MatrixAlgo.RunResult r : latestResults.values()) {
+            if (isStrassenFallback(r)) {
+                g2.setColor(new Color(176, 112, 0));
+                g2.drawString("Strassen L=0: it did not recurse, so its 0 B is the plain kernel, not a missing budget", x, y + 14);
+                break;
+            }
+        }
+    }
+
+    /** Strassen that ran at depth 0 (plain i-k-j kernel): S too small, or the shape cannot be split. */
+    private static boolean isStrassenFallback(MatrixAlgo.RunResult r) {
+        return r.algoName != null && r.algoName.startsWith("Strassen") && r.plan != null && r.plan.startsWith("L=0");
+    }
+
+    /** "Strassen L=2": the recursion depth that was actually used, read from the plan text. */
+    private static String strassenLabel(MatrixAlgo.RunResult r) {
+        String p = r.plan == null ? "" : r.plan;
+        int i = p.indexOf("L=");
+        if (i < 0) return "Strassen";
+        int j = i + 2;
+        while (j < p.length() && Character.isDigit(p.charAt(j))) j++;
+        return "Strassen L=" + p.substring(i + 2, j);
     }
 
     private static double valueOf(MatrixAlgo.RunResult r, int chart) {
@@ -129,9 +151,12 @@ public class LiveChartPanel extends JPanel {
             int valW = fm.stringWidth(valStr);
             g2.drawString(valStr, bx + (barW - valW) / 2, Math.max(y + 26, by - 4));
 
-            String shortName = shortAlgoName(r.algoName);
+            boolean strassen = r.algoName != null && r.algoName.startsWith("Strassen");
+            String shortName = strassen ? strassenLabel(r) : shortAlgoName(r.algoName);
             int nameW = fm.stringWidth(shortName);
+            g2.setColor(isStrassenFallback(r) ? new Color(176, 112, 0) : Color.BLACK);
             g2.drawString(shortName, bx + (barW - nameW) / 2, plotBottom + 13);
+            g2.setColor(Color.BLACK);
 
             if (chart == CHART_SCRATCH) {
                 String errStr = String.format("err:%.1e", r.numericalError);
@@ -152,7 +177,7 @@ public class LiveChartPanel extends JPanel {
             g2.setStroke(old);
             String bLabel = "Budget: " + formatBytes(budget);
             int bW = fm.stringWidth(bLabel);
-            g2.drawString(bLabel, x + w - bW - 10, Math.max(plotTop + 10, budgetY - 3));
+            g2.drawString(bLabel, x + 12, Math.max(plotTop + 10, budgetY - 3));   // left side: the right-hand bar is often the one near the line
         }
     }
 
