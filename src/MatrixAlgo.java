@@ -134,12 +134,27 @@ public class MatrixAlgo {
         public final boolean integerData;
         /** max |C_ref|, the scale used by the tolerance criterion. */
         public final double referenceMaxAbs;
+        /**
+         * Strassen only: bytes one recursion level would need when S is too small for it, so Strassen did not run
+         * and the plain kernel did (0 = not applicable). The measured scratch peak is then 0, but the requirement
+         * exceeded S; reports must say so instead of showing a bare "0 B".
+         */
+        public final long overBudgetNeedBytes;
 
         public RunResult(String algoName, DenseMatrix C,
                          long runtimeNanos, long runtimeMinNanos, long runtimeMaxNanos, int trials,
                          long scratchBytes, long budgetBytes, double numericalError,
                          String trace, String plan, long trafficModelBytes, long modelCacheBytes,
                          boolean integerData, double referenceMaxAbs) {
+            this(algoName, C, runtimeNanos, runtimeMinNanos, runtimeMaxNanos, trials, scratchBytes, budgetBytes,
+                 numericalError, trace, plan, trafficModelBytes, modelCacheBytes, integerData, referenceMaxAbs, 0L);
+        }
+
+        public RunResult(String algoName, DenseMatrix C,
+                         long runtimeNanos, long runtimeMinNanos, long runtimeMaxNanos, int trials,
+                         long scratchBytes, long budgetBytes, double numericalError,
+                         String trace, String plan, long trafficModelBytes, long modelCacheBytes,
+                         boolean integerData, double referenceMaxAbs, long overBudgetNeedBytes) {
             this.algoName = algoName;
             this.C = C;
             this.runtimeNanos = runtimeNanos;
@@ -155,6 +170,7 @@ public class MatrixAlgo {
             this.modelCacheBytes = modelCacheBytes;
             this.integerData = integerData;
             this.referenceMaxAbs = referenceMaxAbs;
+            this.overBudgetNeedBytes = overBudgetNeedBytes;
         }
 
         public Verdict verdict() {
@@ -285,6 +301,16 @@ public class MatrixAlgo {
         }
     }
 
+    /**
+     * Strassen planned at depth 0 only because S is too small (the shape could be split): the bytes one level
+     * would need, which exceed S. Zero for every other plan.
+     */
+    public static long overBudgetNeed(Plan p) {
+        if (p.kind != Kind.STRASSEN || p.levels != 0) return 0L;
+        if (maxLevels(p.m, p.k, p.n, p.cutoff) == 0) return 0L;           // the shape, not S, is the limit
+        return scratchElems(p.m, p.k, p.n, 1) * Double.BYTES;
+    }
+
     // ------------------------------------------------------------- experiment
 
     /**
@@ -343,7 +369,7 @@ public class MatrixAlgo {
         return new RunResult(algoType, C, median, sorted[0], sorted[sorted.length - 1], sorted.length,
                 arena.peakBytes(), scratchBudgetBytes, maxErr, trace.toString(),
                 plan.description, traffic, st.modelCacheBytes,
-                exactRegime(A, B), refMax);
+                exactRegime(A, B), refMax, overBudgetNeed(plan));
     }
 
     /** Executes a plan. {@code arena} must have capacity for {@code plan.scratchBytes}. */

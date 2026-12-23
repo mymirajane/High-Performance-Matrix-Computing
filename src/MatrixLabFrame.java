@@ -360,9 +360,17 @@ public class MatrixLabFrame extends JFrame {
                     currentA.rows, currentA.cols, currentB.cols, budgetBytes(),
                     Integer.parseInt((String) comboCutoff.getSelectedItem()));
             if (dataPanel != null) dataPanel.setPlan(plan, (String) comboAlgo.getSelectedItem());
-            lblPlanPreview.setForeground(Color.BLACK);
-            lblPlanPreview.setText("<html><b>Plan:</b> " + plan.description + "<br><b>Scratch needed:</b> "
-                    + formatBytes(plan.scratchBytes) + " ≤ S = " + formatBytes(budgetBytes()) + "</html>");
+            long over = MatrixAlgo.overBudgetNeed(plan);
+            if (over > 0) {
+                lblPlanPreview.setForeground(WARN_AMBER);
+                lblPlanPreview.setText("<html><b>⚠ Over budget:</b> Strassen needs " + formatBytes(over) + " &gt; S = "
+                        + formatBytes(budgetBytes()) + ", so it will <b>not</b> run as Strassen. The plain i-k-j kernel runs instead "
+                        + "(measured scratch 0 B; this is not a result of Strassen).</html>");
+            } else {
+                lblPlanPreview.setForeground(Color.BLACK);
+                lblPlanPreview.setText("<html><b>Plan:</b> " + plan.description + "<br><b>Scratch needed:</b> "
+                        + formatBytes(plan.scratchBytes) + " ≤ S = " + formatBytes(budgetBytes()) + "</html>");
+            }
             offerStrassenBudget(plan);
         } catch (IllegalArgumentException ex) {
             if (btnFitStrassen != null) btnFitStrassen.setVisible(false);
@@ -455,7 +463,7 @@ public class MatrixLabFrame extends JFrame {
         };
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         table.setRowHeight(Math.max(20, table.getFontMetrics(table.getFont()).getHeight() + 6));
-        int[] widths = {30, 160, 110, 70, 80, 430, 150, 80, 110, 150, 90, 70, 90, 90};
+        int[] widths = {30, 220, 110, 70, 80, 430, 150, 80, 110, 150, 180, 70, 90, 90};
         for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(UiScale.px(widths[i]));
         table.getColumnModel().getColumn(6).setCellRenderer(new DefaultTableCellRenderer() {
             private static final long serialVersionUID = 1L;
@@ -468,6 +476,20 @@ public class MatrixLabFrame extends JFrame {
                 return comp;
             }
         });
+
+        DefaultTableCellRenderer overBudgetRenderer = new DefaultTableCellRenderer() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
+                Component comp = super.getTableCellRendererComponent(t, v, sel, foc, r, c);
+                String s = String.valueOf(v);
+                if (!sel) comp.setForeground(s.contains("over budget") || s.contains("needs ") ? WARN_AMBER : t.getForeground());
+                return comp;
+            }
+        };
+        table.getColumnModel().getColumn(1).setCellRenderer(overBudgetRenderer);
+        table.getColumnModel().getColumn(10).setCellRenderer(overBudgetRenderer);
 
         txtTrace = new JTextArea();
         txtTrace.setEditable(false);
@@ -826,10 +848,12 @@ public class MatrixLabFrame extends JFrame {
         history.add(rec);
         double ratio = res.budgetBytes > 0 ? 100.0 * res.scratchBytes / res.budgetBytes : 0.0;
         tableModel.addRow(new Object[]{
-            rec.id, res.algoName, m + "×" + k + "×" + n, data, formatBytes(res.budgetBytes), res.plan,
+            rec.id, res.overBudgetNeedBytes > 0 ? res.algoName + " ⚠ over budget" : res.algoName,
+            m + "×" + k + "×" + n, data, formatBytes(res.budgetBytes), res.plan,
             verdictText(res), String.format(Locale.ROOT, "%.3e", res.numericalError),
             formatNanos(res.runtimeNanos), formatNanos(res.runtimeMinNanos) + " – " + formatNanos(res.runtimeMaxNanos),
-            formatBytes(res.scratchBytes), String.format(Locale.ROOT, "%.1f%%", ratio),
+            res.overBudgetNeedBytes > 0 ? "0 B (needs " + formatBytes(res.overBudgetNeedBytes) + " > S)" : formatBytes(res.scratchBytes),
+            String.format(Locale.ROOT, "%.1f%%", ratio),
             formatBytes(res.trafficModelBytes), formatBytes(res.modelCacheBytes)
         });
         table.scrollRectToVisible(table.getCellRect(tableModel.getRowCount() - 1, 0, true));
@@ -839,7 +863,10 @@ public class MatrixLabFrame extends JFrame {
         return String.format(Locale.ROOT,
             "[%s]  %s  ·  %s (median of %d)  ·  scratch peak %s of S = %s  ·  traffic est. %s",
             res.algoName, verdictText(res), formatNanos(res.runtimeNanos), res.trials,
-            formatBytes(res.scratchBytes), formatBytes(res.budgetBytes), formatBytes(res.trafficModelBytes));
+            formatBytes(res.scratchBytes), formatBytes(res.budgetBytes), formatBytes(res.trafficModelBytes))
+            + (res.overBudgetNeedBytes > 0
+                ? "  ·  OVER BUDGET: Strassen needs " + formatBytes(res.overBudgetNeedBytes) + " > S, so the plain kernel ran"
+                : "");
     }
 
     private void runSingleExperiment(boolean animate) {
@@ -979,7 +1006,8 @@ public class MatrixLabFrame extends JFrame {
                         txtTrace.setCaretPosition(0);
                         lblSummary.setText(String.format(Locale.ROOT,
                             "Compared 3 algorithms on the same A, B and S = %s  ·  fastest: %s (%s)  ·  see the experiment log for correctness, scratch and traffic",
-                            formatBytes(budget), fastest.algoName, formatNanos(fastest.runtimeNanos)));
+                            formatBytes(budget), fastest.algoName + (fastest.overBudgetNeedBytes > 0
+                                    ? " ⚠ over budget, ran as the plain kernel" : ""), formatNanos(fastest.runtimeNanos)));
                         lblStepStatus.setText("Comparison completed for all 3 algorithms (same A and B).");
                     } catch (Exception ex) {
                         showExecutionError(ex);

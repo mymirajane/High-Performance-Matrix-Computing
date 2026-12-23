@@ -67,7 +67,10 @@ public class LiveChartPanel extends JPanel {
         for (MatrixAlgo.RunResult r : latestResults.values()) {
             if (isStrassenFallback(r)) {
                 g2.setColor(new Color(176, 112, 0));
-                g2.drawString("Strassen L=0: it did not recurse, so its 0 B is the plain kernel, not a missing budget", x, y + 14);
+                g2.drawString(r.overBudgetNeedBytes > 0
+                        ? "Over budget: Strassen needs " + formatBytes(r.overBudgetNeedBytes) + " > S, plain kernel ran"
+                        : "Strassen L=0: this shape cannot be split, so the plain kernel ran",
+                        x, y + 14);
                 break;
             }
         }
@@ -148,6 +151,10 @@ public class LiveChartPanel extends JPanel {
             g2.setColor(Color.BLACK);
             g2.setFont(new Font("SansSerif", Font.PLAIN, 10));
             String valStr = chart == CHART_RUNTIME ? formatMicros(rawVal) : formatBytes((long) rawVal);
+            if (chart == CHART_SCRATCH && r.overBudgetNeedBytes > 0) {
+                String withNeed = valStr + " (needs " + formatBytes(r.overBudgetNeedBytes) + ")";
+                if (fm.stringWidth(withNeed) <= slotW - 4) { valStr = withNeed; g2.setColor(new Color(176, 112, 0)); }
+            }
             int valW = fm.stringWidth(valStr);
             g2.drawString(valStr, bx + (barW - valW) / 2, Math.max(y + 26, by - 4));
 

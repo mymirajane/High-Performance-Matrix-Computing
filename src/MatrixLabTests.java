@@ -129,6 +129,20 @@ public class MatrixLabTests {
         check("tolerance 1e-9*max|C|: 1e-12 passes, 1e-3 fails",
                 tiny.verdict() == MatrixAlgo.Verdict.WITHIN_TOLERANCE && big.verdict() == MatrixAlgo.Verdict.MISMATCH);
 
+        // "Over budget" reporting: a Strassen plan that fell back to depth 0 only because S is too small says what it needed.
+        MatrixAlgo.Plan tight = MatrixAlgo.plan(MatrixAlgo.ALGO_STRASSEN, 500, 500, 500, 8192, 64);
+        MatrixAlgo.Plan roomy = MatrixAlgo.plan(MatrixAlgo.ALGO_STRASSEN, 500, 500, 500, 2L << 20, 64);
+        MatrixAlgo.Plan tiny3x4 = MatrixAlgo.plan(MatrixAlgo.ALGO_STRASSEN, 3, 4, 3, 2L << 20, 64);
+        check("Strassen 500^3 with S = 8 KiB reports the 1,500,000 B it needs (> S)",
+                tight.levels == 0 && MatrixAlgo.overBudgetNeed(tight) == 1_500_000L && MatrixAlgo.overBudgetNeed(tight) > 8192);
+        check("no over-budget flag when Strassen fits (500^3, S = 2 MiB) or when the shape cannot be split (3x4x3)",
+                MatrixAlgo.overBudgetNeed(roomy) == 0 && MatrixAlgo.overBudgetNeed(tiny3x4) == 0
+                && MatrixAlgo.overBudgetNeed(MatrixAlgo.plan(MatrixAlgo.ALGO_PACKING, 500, 500, 500, 8192, 64)) == 0);
+        MatrixAlgo.RunResult over = MatrixAlgo.runExperiment(MatrixAlgo.ALGO_STRASSEN, rnd(256, 256, 31), rnd(256, 256, 32), 8192, st, false, null);
+        check("the run result carries the requirement while the measured peak stays 0 and the product is exact",
+                over.overBudgetNeedBytes == MatrixAlgo.scratchElems(256, 256, 256, 1) * 8 && over.scratchBytes == 0
+                && over.verdict() == MatrixAlgo.Verdict.EXACT);
+
         // Different Strassen cutoffs and non-default trial counts must not change the result.
         MatrixAlgo.DenseMatrix A = rnd(256, 256, 21), B = rnd(256, 256, 22);
         MatrixAlgo.DenseMatrix ref = MatrixAlgo.referenceMultiply(A, B, null, null);
