@@ -4,6 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import javax.swing.JPanel;
+import javax.swing.Scrollable;
 
 /**
  * "Storage and data movement".
@@ -17,14 +18,14 @@ import javax.swing.JPanel;
  *
  * Everything is laid out from the font metrics of the look-and-feel, so it scales with the system font size.
  */
-public class StoragePanel extends JPanel {
-    private static final Color COL_A = new Color(255, 193, 7);
-    private static final Color COL_B = new Color(13, 110, 253);
-    private static final Color COL_C = new Color(25, 135, 84);
-    private static final Color COL_SCRATCH = new Color(214, 99, 40);
-    private static final Color OK_GREEN = new Color(25, 135, 84);
-    private static final Color BAD_RED = new Color(180, 40, 40);
-    private static final Color GRID = new Color(200, 200, 200);
+public class StoragePanel extends JPanel implements Scrollable {
+    private static final Color COL_A = Theme.A;
+    private static final Color COL_B = Theme.B;
+    private static final Color COL_C = Theme.C;
+    private static final Color COL_SCRATCH = Theme.SCRATCH;
+    private static final Color OK_GREEN = Theme.OK;
+    private static final Color BAD_RED = Theme.BAD;
+    private static final Color GRID = Theme.LINE;
 
     private int m = 1, k = 1, n = 1;
     private String algo = "Standard Reference";
@@ -32,8 +33,8 @@ public class StoragePanel extends JPanel {
     private final Map<String, MatrixAlgo.RunResult> results = new LinkedHashMap<>();
 
     public StoragePanel() {
-        setBackground(Color.WHITE);
-        setBorder(javax.swing.BorderFactory.createTitledBorder("Storage and data movement"));
+        setOpaque(false);
+        setFont(Theme.font(0.95f, Font.PLAIN));
     }
 
     /** The problem and the selected strategy. Results are dropped when the shapes change (they describe other data). */
@@ -59,7 +60,7 @@ public class StoragePanel extends JPanel {
     @Override
     public Dimension getPreferredSize() {
         FontMetrics fm = getFontMetrics(getFont());
-        return new Dimension(600, fm.getHeight() * 18 + 50);
+        return new Dimension(600, fm.getHeight() * 13 + 40);
     }
 
     @Override
@@ -151,13 +152,10 @@ public class StoragePanel extends JPanel {
 
     @Override
     protected void paintComponent(Graphics g0) {
-        super.paintComponent(g0);
-        Graphics2D g = (Graphics2D) g0.create();
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        Graphics2D g = Widgets.smooth(g0);
         Insets in = getInsets();
-        int x0 = in.left + 6, y0 = in.top + 2;
-        int w = getWidth() - in.left - in.right - 12;
+        int x0 = in.left, y0 = in.top;
+        int w = getWidth() - in.left - in.right;
         int split = x0 + (int) (w * 0.42);
         drawStorage(g, x0, y0, split - x0 - 12);
         g.setColor(GRID);
@@ -172,11 +170,11 @@ public class StoragePanel extends JPanel {
         int lh = fm.getHeight() + 4;
         int ty = y + fm.getAscent() + 2;
 
-        g.setFont(bold); g.setColor(Color.DARK_GRAY);
-        g.drawString("Storage: where the bytes live", x, ty);
+        g.setFont(bold); g.setColor(Theme.INK);
+        g.drawString("Storage", x, ty);
         ty += lh - 2;
-        g.setFont(small); g.setColor(Color.GRAY);
-        g.drawString("row-major double[] (8 B per element, index = row * cols + col)", x, ty);
+        g.setFont(small); g.setColor(Theme.MUTED);
+        g.drawString("row-major double[] · 8 B per element", x, ty);
         ty += lh;
 
         long[] sizes = {(long) m * k * 8, (long) k * n * 8, (long) m * n * 8};
@@ -192,12 +190,12 @@ public class StoragePanel extends JPanel {
         int barMax = Math.max(40, w - labelW - valueW - 10);
         long maxSize = Math.max(sizes[0], Math.max(sizes[1], sizes[2]));
         for (int i = 0; i < 3; i++) {
-            g.setColor(Color.DARK_GRAY);
+            g.setColor(Theme.INK);
             g.drawString(labels[i], x, ty);
             int bw = Math.max(2, (int) Math.round(barMax * (sizes[i] / (double) maxSize)));
             g.setColor(cols[i]);
-            g.fillRect(x + labelW, ty - fm.getAscent() + 2, bw, fm.getAscent() - 1);
-            g.setColor(Color.DARK_GRAY);
+            g.fillRoundRect(x + labelW, ty - fm.getAscent() + 2, bw, fm.getAscent() - 1, 6, 6);
+            g.setColor(Theme.INK);
             g.drawString(bytes(sizes[i]), x + labelW + barMax + 8, ty);
             ty += lh;
         }
@@ -210,16 +208,19 @@ public class StoragePanel extends JPanel {
         g.setFont(plain);
         int by = ty - fm.getAscent() + 2, bh = fm.getAscent() - 1;
         g.setColor(GRID);
-        g.drawRect(x + labelW, by, barMax, bh);                              // the track is the declared budget S
+        g.setColor(Theme.FIELD);
+        g.fillRoundRect(x + labelW, by, barMax, bh, 6, 6);
+        g.setColor(GRID);
+        g.drawRoundRect(x + labelW, by, barMax, bh, 6, 6);                              // the track is the declared budget S
         boolean over = scratch > budget;
         double frac = budget <= 0 ? 0 : Math.min(1.0, scratch / (double) budget);
         g.setColor(over ? BAD_RED : COL_SCRATCH);
-        g.fillRect(x + labelW, by, (int) Math.round(barMax * frac), bh);
-        g.setColor(over ? BAD_RED : Color.DARK_GRAY);
+        g.fillRoundRect(x + labelW, by, Math.max(2, (int) Math.round(barMax * frac)), bh, 6, 6);
+        g.setColor(over ? BAD_RED : Theme.INK);
         g.drawString(bytes(scratch), x + labelW + barMax + 8, ty);
         ty += lh - 2;
         g.setFont(small);
-        g.setColor(Color.GRAY);
+        g.setColor(Theme.MUTED);
         g.drawString("bar track = declared budget S = " + bytes(budget), x + labelW, ty);
         ty += lh - 2;
         g.setFont(bold);
@@ -228,7 +229,7 @@ public class StoragePanel extends JPanel {
             String verdict = over ? "ESTIMATE EXCEEDS S (x" + trim(scratch / (double) Math.max(1, budget)) + "): Strassen here is not budget-limited"
                                   : "within S";
             for (String line : wrap(verdict, g.getFontMetrics(bold), w)) { g.drawString(line, x, ty); ty += lh - 4; }
-            g.setFont(small); g.setColor(Color.GRAY);
+            g.setFont(small); g.setColor(Theme.MUTED);
             g.drawString("estimate = 2 padded copies + result; temporaries come on top", x, ty);
         } else {
             g.setColor(over ? BAD_RED : OK_GREEN);
@@ -242,22 +243,22 @@ public class StoragePanel extends JPanel {
         int lh = fm.getHeight() + 4;
         int ty = y + fm.getAscent() + 2;
 
-        g.setFont(bold); g.setColor(Color.DARK_GRAY);
-        g.drawString("Data movement: element accesses of one multiplication", x, ty);
+        g.setFont(bold); g.setColor(Theme.INK);
+        g.drawString("Data movement: element accesses of one product", x, ty);
         ty += lh - 2;
-        g.setFont(small); g.setColor(Color.GRAY);
-        for (String line : wrap("counted by the algorithm itself; the cache is not modelled, so these are accesses, not memory traffic", fmS, w)) {
+        g.setFont(small); g.setColor(Theme.MUTED);
+        for (String line : wrap("counted by the algorithm itself · cache not modelled, so these are accesses, not memory traffic", fmS, w)) {
             g.drawString(line, x, ty);
             ty += fmS.getHeight() + 1;
         }
         ty += fm.getHeight() - fmS.getHeight() + 2;
 
-        g.setFont(plain); g.setColor(Color.DARK_GRAY);
+        g.setFont(plain); g.setColor(Theme.INK);
         for (String line : wrap(describe(), fm, w)) { g.drawString(line, x, ty); ty += fm.getHeight() + 1; }
         ty += 4;
 
         if (results.isEmpty()) {
-            g.setFont(small.deriveFont(Font.ITALIC)); g.setColor(Color.GRAY);
+            g.setFont(small.deriveFont(Font.ITALIC)); g.setColor(Theme.MUTED);
             g.drawString("Run an algorithm (or Compare All 3) to count its element accesses.", x, ty);
             return;
         }
@@ -269,30 +270,37 @@ public class StoragePanel extends JPanel {
         int barMax = Math.max(40, w - labelW - 4);
         for (MatrixAlgo.RunResult r : results.values()) {
             MatrixAlgo.Movement mv = r.movement;
-            g.setFont(bold); g.setColor(Color.DARK_GRAY);
+            g.setFont(bold); g.setColor(Theme.INK);
             g.drawString(shortName(r.algoName), x, ty);
             int by = ty - fm.getAscent() + 2, bh = fm.getAscent() - 1;
             int bw = Math.max(2, (int) Math.round(barMax * (mv.reads / (double) maxReads)));
-            g.setColor(new Color(160, 170, 185));
-            g.fillRect(x + labelW, by, bw, bh);                                    // reads
+            g.setColor(Theme.LINE_STRONG);
+            g.fillRoundRect(x + labelW, by, bw, bh, 6, 6);                          // reads
             int cw = (int) Math.round(bw * (mv.reads == 0 ? 0 : mv.copies / (double) mv.reads));
             g.setColor(COL_SCRATCH);
-            g.fillRect(x + labelW, by, cw, bh);                                    // the part that is pure copying
+            if (cw > 0) g.fillRoundRect(x + labelW, by, Math.max(cw, 3), bh, 6, 6); // the part that is pure copying
             int tick = x + labelW + (int) Math.round(barMax * (minReads / (double) maxReads));
-            g.setColor(Color.BLACK);
+            g.setColor(Theme.INK);
             g.drawLine(tick, by - 2, tick, by + bh + 2);                           // compulsory minimum
             ty += fmS.getHeight() + 2;
-            g.setFont(small); g.setColor(Color.DARK_GRAY);
+            g.setFont(small); g.setColor(Theme.INK);
             String detail = "reads " + count(mv.reads) + " (" + bytes(mv.reads * 8) + ")  ·  writes " + count(mv.writes)
                     + "  ·  copies " + count(mv.copies) + "  ·  " + String.format(java.util.Locale.ROOT, "%.1f", mv.reads / (double) minReads) + "x min"
-                    + (r.algoName.startsWith("Column") ? "  ·  S = " + bytes(r.budgetBytes) : "");
+                    ;
             List<String> detailLines = wrap(detail, fmS, w - labelW);
             for (int i = 0; i < detailLines.size(); i++) {
                 g.drawString(detailLines.get(i), x + labelW, ty);
                 ty += i + 1 < detailLines.size() ? fmS.getHeight() + 1 : lh - 1;
             }
         }
-        g.setFont(small); g.setColor(Color.GRAY);
+        g.setFont(small); g.setColor(Theme.MUTED);
         g.drawString("| = minimum reads (A and B once) = " + count(minReads) + ";  orange part of a bar = pure copies", x, ty);
     }
+
+    // The panel is laid out from its width only, so inside a scroll pane it follows the viewport width.
+    @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
+    @Override public int getScrollableUnitIncrement(Rectangle r, int orientation, int direction) { return 16; }
+    @Override public int getScrollableBlockIncrement(Rectangle r, int orientation, int direction) { return 64; }
+    @Override public boolean getScrollableTracksViewportWidth() { return true; }
+    @Override public boolean getScrollableTracksViewportHeight() { return false; }
 }
