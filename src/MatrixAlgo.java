@@ -45,7 +45,7 @@ public class MatrixAlgo {
     public static final class DenseMatrix {
         public final int rows;
         public final int cols;
-        public final double[] data; // Row-major 1D array
+        public final double[] data;
 
         public DenseMatrix(int rows, int cols) {
             if (rows <= 0 || cols <= 0) {
@@ -63,7 +63,6 @@ public class MatrixAlgo {
     }
 
     public interface ProgressListener {
-        // Highlight vùng C[rStart..rEnd)[cStart..cEnd) và bước tương ứng
         void onStep(int rStart, int rEnd, int cStart, int cEnd, String note);
     }
 

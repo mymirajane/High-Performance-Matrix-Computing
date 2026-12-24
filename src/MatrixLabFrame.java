@@ -567,7 +567,6 @@ public class MatrixLabFrame extends JFrame {
 
     private void playAnimation(List<Object[]> steps) {
         final int[] idx = {0};
-        // Giới hạn tối đa 120 khung hình để animation không kéo dài quá lâu trên ma trận lớn
         int stride = Math.max(1, steps.size() / 120);
         Timer timer = new Timer(120, null);
         timer.addActionListener(e -> {
