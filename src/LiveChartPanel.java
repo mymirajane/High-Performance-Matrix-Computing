@@ -35,7 +35,7 @@ public class LiveChartPanel extends JPanel {
         int gap = 14;
         int halfH = Math.max(80, (h - 36 - gap) / 2);
 
-        drawBarChart(g2, padX, 24, Math.max(120, w - 2 * padX), halfH, "Runtime", true);
+        drawBarChart(g2, padX, 24, Math.max(120, w - 2 * padX), halfH, "Runtime (median of the timed trials)", true);
         drawBarChart(g2, padX, 24 + halfH + gap, Math.max(120, w - 2 * padX), halfH, "Scratch Memory vs Budget", false);
     }
 
@@ -141,9 +141,8 @@ public class LiveChartPanel extends JPanel {
         return String.format("%.1f µs", micros);
     }
 
+    /** Binary units: 1 KiB = 1024 B (the old "KB"/"MB" labels were 1024-based too). Same text as the storage panel. */
     private static String formatBytes(long bytes) {
-        if (bytes >= 1024L * 1024L) return String.format("%.1f MB", bytes / (1024.0 * 1024.0));
-        if (bytes >= 1024L) return String.format("%.1f KB", bytes / 1024.0);
-        return bytes + " B";
+        return StoragePanel.bytes(bytes);
     }
 }
