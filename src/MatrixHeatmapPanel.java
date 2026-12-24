@@ -8,13 +8,11 @@ public class MatrixHeatmapPanel extends JPanel {
     private volatile MatrixAlgo.DenseMatrix matrix;
     private volatile BufferedImage cachedImage;
 
-    // Vùng đang được tính toán (Active Region Highlight)
     private int hlRowStart = -1, hlRowEnd = -1;
     private int hlColStart = -1, hlColEnd = -1;
-    private Color hlColor = new Color(255, 215, 0, 110); // Vàng bán trong suốt
+    private Color hlColor = new Color(255, 215, 0, 110);
     private String statusNote = "";
 
-    // Tọa độ ô đang trỏ chuột
     private int hoverRow = -1, hoverCol = -1;
     private CellClickListener clickListener;
 
@@ -92,7 +90,6 @@ public class MatrixHeatmapPanel extends JPanel {
         repaint();
     }
 
-    // Vẽ trước ra BufferedImage kích thước (cols x rows) để render siêu nhanh
     private void rebuildHeatmapImage() {
         MatrixAlgo.DenseMatrix mat = matrix;
         if (mat == null) {
@@ -122,7 +119,6 @@ public class MatrixHeatmapPanel extends JPanel {
         cachedImage = img;
     }
 
-    // Ánh xạ giá trị chuẩn hóa [-1..1] -> Xanh dương (âm) - Trắng (0) - Đỏ (dương)
     private int mapValueToRGB(double norm) {
         norm = Math.max(-1.0, Math.min(1.0, norm));
         int r, g, b;
@@ -188,7 +184,6 @@ public class MatrixHeatmapPanel extends JPanel {
         double cellW = (double) box.width / mat.cols;
         double cellH = (double) box.height / mat.rows;
 
-        // 1. Vẽ vùng đang tính toán (Active Region Highlight)
         if (hlRowStart >= 0 && hlColStart >= 0 && hlRowEnd > hlRowStart && hlColEnd > hlColStart) {
             int hx = box.x + (int) Math.round(hlColStart * cellW);
             int hy = box.y + (int) Math.round(hlRowStart * cellH);
@@ -201,7 +196,6 @@ public class MatrixHeatmapPanel extends JPanel {
             g2.drawRect(hx, hy, hw, hh);
         }
 
-        // 2. Vẽ khung trỏ chuột và thông tin tại thanh đáy
         int footerY = Math.max(14, getHeight() - 6);
         if (hoverRow >= 0 && hoverCol >= 0 && hoverRow < mat.rows && hoverCol < mat.cols) {
             int cx = box.x + (int) Math.round(hoverCol * cellW);
