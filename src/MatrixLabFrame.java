@@ -10,12 +10,17 @@ import java.util.Locale;
 import java.util.Map;
 import javax.swing.*;
 import javax.swing.border.TitledBorder;
+import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.table.DefaultTableModel;
 
 public class MatrixLabFrame extends JFrame {
     private JSpinner spinARows, spinACols, spinBRows, spinBCols, spinSeed, spinWarmups, spinTrials;
     private JComboBox<String> comboAlgo;
     private JSlider sliderBudget;
-    private JLabel lblBudgetValue, lblMetrics, lblStepStatus;
+    private JLabel lblBudgetValue, lblSummary, lblStepStatus;
+    private DefaultTableModel tableModel;
+    private JTable table;
+    private int runCounter = 0;
 
     private JPanel gridAWrapper, gridBWrapper, gridCWrapper;
     private JTextField[][] fieldsA, fieldsB, fieldsC;
@@ -29,6 +34,16 @@ public class MatrixLabFrame extends JFrame {
     private static final Color COL_HIGHLIGHT_A = new Color(255, 243, 205); // Vàng nhạt
     private static final Color COL_HIGHLIGHT_B = new Color(207, 226, 255); // Xanh dương nhạt
     private static final Color COL_HIGHLIGHT_C = new Color(209, 231, 221); // Xanh lá nhạt
+
+    private static final Color OK_GREEN = new Color(25, 135, 84);
+    private static final Color WARN_AMBER = new Color(176, 112, 0);
+    private static final Color BAD_RED = new Color(180, 40, 40);
+    /** Documented tolerance for data that is not integer (cells edited by hand): max|error| <= 1e-9 * max(1, max|C|). */
+    private static final double RELATIVE_TOLERANCE = 1e-9;
+    private static final String[] COLUMNS = {
+        "#", "Algorithm", "m×k×n", "Data", "Budget S", "Plan (what the algorithm does with S)", "Correctness", "Max error",
+        "Runtime (median)", "min – max", "Scratch", "Scratch / S", "Reads", "Writes", "Copies", "Reads ÷ minimum"
+    };
 
     private static final int GRID_THRESHOLD = 15;
     private boolean isHeatmapMode = false;
@@ -211,22 +226,111 @@ public class MatrixLabFrame extends JFrame {
     }
 
     private JPanel buildBottomPanel() {
-        JPanel bottom = new JPanel(new BorderLayout(6, 6));
-        bottom.setPreferredSize(new Dimension(1200, 195));
+        JPanel bottom = new JPanel(new BorderLayout(4, 4));
         bottom.setBorder(BorderFactory.createEmptyBorder(0, 8, 8, 8));
 
-        lblMetrics = new JLabel("Measured Evidence — Runtime (median): - | Scratch: - | Numerical Error: - | Data: -");
-        lblMetrics.setFont(new Font("SansSerif", Font.BOLD, 13));
-        bottom.add(lblMetrics, BorderLayout.NORTH);
+        lblSummary = new JLabel("No run yet. Pick a strategy and a budget, then press Run.");
+        lblSummary.setFont(lblSummary.getFont().deriveFont(Font.BOLD));
+        bottom.add(lblSummary, BorderLayout.NORTH);
+
+        tableModel = new DefaultTableModel(COLUMNS, 0) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        table = new JTable(tableModel) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public String getToolTipText(java.awt.event.MouseEvent e) {
+                int r = rowAtPoint(e.getPoint()), c = columnAtPoint(e.getPoint());
+                return (r < 0 || c < 0) ? null : String.valueOf(getValueAt(r, c));
+            }
+        };
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        FontMetrics fm = table.getFontMetrics(table.getFont());
+        table.setRowHeight(Math.max(20, fm.getHeight() + 6));
+        double scale = Math.max(1.0, table.getFont().getSize2D() / 12.0);
+        int[] widths = {30, 180, 100, 100, 70, 330, 130, 80, 110, 150, 170, 90, 80, 80, 80, 110};
+        for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth((int) Math.round(widths[i] * scale));
+
+        table.getColumnModel().getColumn(6).setCellRenderer(new DefaultTableCellRenderer() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
+                Component comp = super.getTableCellRendererComponent(t, v, sel, foc, r, c);
+                String text = String.valueOf(v);
+                if (!sel) comp.setForeground(text.startsWith("EXACT") ? OK_GREEN : text.startsWith("WITHIN") ? WARN_AMBER : BAD_RED);
+                return comp;
+            }
+        });
+        DefaultTableCellRenderer exceedsRenderer = new DefaultTableCellRenderer() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
+                Component comp = super.getTableCellRendererComponent(t, v, sel, foc, r, c);
+                String text = String.valueOf(v);
+                if (!sel) comp.setForeground(text.contains("exceeds S") || text.contains("> S") ? WARN_AMBER : t.getForeground());
+                return comp;
+            }
+        };
+        table.getColumnModel().getColumn(1).setCellRenderer(exceedsRenderer);
+        table.getColumnModel().getColumn(10).setCellRenderer(exceedsRenderer);
 
         txtTrace = new JTextArea();
         txtTrace.setEditable(false);
+        txtTrace.setLineWrap(true);
+        txtTrace.setWrapStyleWord(true);
         txtTrace.setFont(new Font("Monospaced", Font.PLAIN, 12));
-        JScrollPane traceScroll = new JScrollPane(txtTrace);
-        traceScroll.setBorder(new TitledBorder("Computation Trace"));
-        bottom.add(traceScroll, BorderLayout.CENTER);
 
+        JTextArea txtMethod = new JTextArea(methodText());
+        txtMethod.setEditable(false);
+        txtMethod.setLineWrap(true);
+        txtMethod.setWrapStyleWord(true);
+        txtMethod.setFont(new Font("Monospaced", Font.PLAIN, 12));
+
+        JTabbedPane tabs = new JTabbedPane();
+        // An explicit (non-resource) font keeps every tab, selected or not, at the same size under GTK.
+        Font tabFont = UIManager.getFont("Label.font");
+        if (tabFont != null) tabs.setFont(new Font(tabFont.getFamily(), Font.PLAIN, tabFont.getSize()));
+        tabs.addTab("Experiment log", new JScrollPane(table));
+        tabs.addTab("Plan and computation trace", new JScrollPane(txtTrace));
+        tabs.addTab("Method and environment", new JScrollPane(txtMethod));
+        bottom.add(tabs, BorderLayout.CENTER);
+
+        bottom.setPreferredSize(new Dimension(1200, fm.getHeight() * 14 + 24));
         return bottom;
+    }
+
+    private static String methodText() {
+        Runtime rt = Runtime.getRuntime();
+        return String.join("\n",
+            "PROBLEM      C = A·B with A (m×k) and B (k'×n), dense, row-major double[]. If k differs from k' the run is rejected.",
+            "DATA         Integers in [-9, 9]. A and B come from two independent streams (SplitMix64) of the seed, so the same seed and",
+            "             shapes always give the same A and B, and every algorithm receives the very same A and B. Cells edited by",
+            "             hand are marked 'edited by hand' in the log.",
+            "VARIABLES    Independent: algorithm, scratch budget S, shape.  Controlled: seed, warm-up, trials, one thread.",
+            "SCRATCH      Packing: the panel (w columns of B, w·k·8 B) is chosen so that it fits in S; if even one column does not fit,",
+            "             B is copied in k-chunks. Standard needs none. Strassen is NOT limited by S: it pads to a power of two and",
+            "             allocates new matrices at every level. Its 'Scratch' is the estimate 2·pad²·8 + m·n·8 B and the log marks",
+            "             it 'exceeds S' when that estimate is larger than S (temporaries come on top of the estimate).",
+            "CORRECTNESS  EXACT = identical to the standard triple loop. With integer data every partial sum is below 81·k < 2^53, so",
+            "             any summation order is exact. For non-integer data (hand-edited cells) the tolerance is max|error| <=",
+            "             1e-9 · max(1, max|C|) (WITHIN TOLERANCE).",
+            "RUNTIME      System.nanoTime around the multiplication only. W untimed warm-up runs, then T timed runs with no trace, no",
+            "             listener and no counting; the median is reported with min and max. Algorithms run one after another.",
+            "DATA MOVE    Element reads, writes and copies counted by the algorithm itself in one extra untimed run (one element =",
+            "             one double). 'Reads ÷ minimum' compares the reads with reading A and B once (m·k + k·n). The cache is not",
+            "             modelled, so these are accesses, not memory traffic.",
+            "",
+            "ENVIRONMENT  " + System.getProperty("java.vendor") + " " + System.getProperty("java.version") + ", "
+                    + System.getProperty("os.name") + " " + System.getProperty("os.arch") + ", "
+                    + rt.availableProcessors() + " logical CPUs, max heap " + (rt.maxMemory() >> 20) + " MiB");
     }
 
     private void rebuildGrids(int m, int k, int n) {
@@ -339,12 +443,50 @@ public class MatrixLabFrame extends JFrame {
                 (String) comboAlgo.getSelectedItem(), sliderBudget.getValue());
     }
 
-    private String metricsText(MatrixAlgo.RunResult res, String data) {
+    private static String verdictText(MatrixAlgo.RunResult r) {
+        if (r.numericalError == 0.0) return "EXACT ✓";
+        double maxAbs = 1.0;
+        for (double v : r.C.data) maxAbs = Math.max(maxAbs, Math.abs(v));
+        return r.numericalError <= RELATIVE_TOLERANCE * maxAbs ? "WITHIN TOLERANCE ✓" : "MISMATCH ✗";
+    }
+
+    /** True when the scratch the algorithm needs is larger than the declared budget (only Strassen can do this). */
+    private static boolean exceedsBudget(MatrixAlgo.RunResult r) {
+        return r.scratchBytes > r.budgetBytes;
+    }
+
+    private static String ratioText(MatrixAlgo.RunResult r) {
+        if (r.budgetBytes <= 0) return "-";
+        double ratio = r.scratchBytes / (double) r.budgetBytes;
+        return ratio <= 1.0 ? String.format(Locale.ROOT, "%.1f%%", 100.0 * ratio) : String.format(Locale.ROOT, "×%.1f", ratio);
+    }
+
+    /** Appends one row to the experiment log. */
+    private void record(MatrixAlgo.RunResult res, int m, int k, int n, String data) {
+        long minReads = (long) m * k + (long) k * n;
+        boolean over = exceedsBudget(res);
+        tableModel.addRow(new Object[]{
+            ++runCounter, over ? res.algoName + " ⚠ exceeds S" : res.algoName,
+            m + "×" + k + "×" + n, data.startsWith("edited") ? "edited by hand" : data, StoragePanel.bytes(res.budgetBytes),
+            StoragePanel.planText(res.algoName, m, k, n, res.budgetBytes),
+            verdictText(res), String.format(Locale.ROOT, "%.3e", res.numericalError),
+            StoragePanel.nanos(res.runtimeNanos),
+            StoragePanel.nanos(res.runtimeMinNanos) + " – " + StoragePanel.nanos(res.runtimeMaxNanos),
+            over ? StoragePanel.bytes(res.scratchBytes) + " (estimate > S)" : StoragePanel.bytes(res.scratchBytes),
+            ratioText(res),
+            StoragePanel.count(res.movement.reads), StoragePanel.count(res.movement.writes), StoragePanel.count(res.movement.copies),
+            String.format(Locale.ROOT, "%.1f×", res.movement.reads / (double) minReads)
+        });
+        table.scrollRectToVisible(table.getCellRect(tableModel.getRowCount() - 1, 0, true));
+    }
+
+    private String summaryOf(MatrixAlgo.RunResult res, String data) {
         return String.format(Locale.ROOT,
-                "Measured Evidence [%s] — Runtime: median %s (min %s – max %s; %d trial%s after %d warm-up) | Scratch: %s / S = %s | Numerical Error: %.3e | Data: %s",
-                res.algoName, StoragePanel.nanos(res.runtimeNanos), StoragePanel.nanos(res.runtimeMinNanos),
-                StoragePanel.nanos(res.runtimeMaxNanos), res.trials, res.trials == 1 ? "" : "s", res.warmups,
-                StoragePanel.bytes(res.scratchBytes), StoragePanel.bytes(res.budgetBytes), res.numericalError, data);
+            "[%s]  %s  ·  %s (median of %d after %d warm-up; min %s, max %s)  ·  scratch %s of S = %s%s  ·  data: %s",
+            res.algoName, verdictText(res), StoragePanel.nanos(res.runtimeNanos), res.trials, res.warmups,
+            StoragePanel.nanos(res.runtimeMinNanos), StoragePanel.nanos(res.runtimeMaxNanos),
+            StoragePanel.bytes(res.scratchBytes), StoragePanel.bytes(res.budgetBytes),
+            exceedsBudget(res) ? " ⚠ exceeds S" : "", data);
     }
 
     private void syncInputsFromUI() {
@@ -445,12 +587,14 @@ public class MatrixLabFrame extends JFrame {
                         MatrixAlgo.RunResult res = payload.result;
 
                         writeMatrixC(res.C);
-                        txtTrace.setText(recordTrace
+                        String plan = "PLAN  " + StoragePanel.planText(res.algoName, matA.rows, matA.cols, matB.cols, budget) + "\n\n";
+                        txtTrace.setText(plan + (recordTrace
                                 ? res.trace
-                                : "[Trace suppressed for large matrix (" + ops + " multiply-adds): it would hold one line per output element]");
+                                : "[Trace suppressed for large matrix (" + ops + " multiply-adds): it would hold one line per output element]"));
                         txtTrace.setCaretPosition(0);
 
-                        lblMetrics.setText(metricsText(res, data));
+                        record(res, matA.rows, matA.cols, matB.cols, data);
+                        lblSummary.setText(summaryOf(res, data));
                         chartPanel.updateResult(res);
                         storagePanel.updateResult(res);
 
@@ -507,28 +651,34 @@ public class MatrixLabFrame extends JFrame {
                     try {
                         Map<String, MatrixAlgo.RunResult> results = get();
                         StringBuilder summaryTrace = new StringBuilder();
+                        MatrixAlgo.RunResult fastest = null;
 
                         for (Map.Entry<String, MatrixAlgo.RunResult> entry : results.entrySet()) {
                             String algo = entry.getKey();
                             MatrixAlgo.RunResult res = entry.getValue();
                             chartPanel.updateResult(res);
                             storagePanel.updateResult(res);
+                            record(res, matA.rows, matA.cols, matB.cols, data);
+                            if (fastest == null || res.runtimeNanos < fastest.runtimeNanos) fastest = res;
 
-                            if (recordTrace) {
-                                summaryTrace.append("=== ").append(algo).append(" ===\n")
-                                        .append(res.trace).append("\n");
-                            }
+                            summaryTrace.append("=== ").append(algo).append(" ===\nPLAN  ")
+                                    .append(StoragePanel.planText(algo, matA.rows, matA.cols, matB.cols, budget)).append('\n');
+                            if (recordTrace) summaryTrace.append(res.trace);
+                            summaryTrace.append('\n');
 
-                            if (algo.equals(selectedAlgo)) {
-                                writeMatrixC(res.C);
-                                lblMetrics.setText(metricsText(res, data));
-                            }
+                            if (algo.equals(selectedAlgo)) writeMatrixC(res.C);
                         }
 
-                        txtTrace.setText(recordTrace
-                                ? summaryTrace.toString()
-                                : "[Trace suppressed for large matrix (" + ops + " multiply-adds): it would hold one line per output element]");
+                        if (!recordTrace) {
+                            summaryTrace.append("[Trace suppressed for large matrix (").append(ops)
+                                    .append(" multiply-adds): it would hold one line per output element]\n");
+                        }
+                        txtTrace.setText(summaryTrace.toString());
                         txtTrace.setCaretPosition(0);
+                        lblSummary.setText(String.format(Locale.ROOT,
+                                "Compared 3 algorithms on the same A, B (%s) and S = %s  ·  fastest: %s (%s)  ·  see the experiment log for correctness, scratch and data movement",
+                                data, StoragePanel.bytes(budget),
+                                fastest.algoName + (exceedsBudget(fastest) ? " ⚠ exceeds S" : ""), StoragePanel.nanos(fastest.runtimeNanos)));
                         lblStepStatus.setText("Comparison completed: 3 algorithms, same A and B (" + data + "), run one after another, median of "
                                 + trials + " trials.");
                     } catch (Exception ex) {

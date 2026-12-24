@@ -119,8 +119,12 @@ public class StoragePanel extends JPanel {
         return lines;
     }
 
-    /** What the selected algorithm does with the bytes, in the terms of the code that runs. */
     private String describe() {
+        return planText(algo, m, k, n, budget);
+    }
+
+    /** What the algorithm does with the bytes and with S, in the terms of the code that runs (A is m x k, B is k x n). */
+    static String planText(String algo, int m, int k, int n, long budget) {
         if (algo.startsWith("Standard")) {
             return "C[i][j] = sum over t of A[i][t] * B[t][j]. A is read along a row (contiguous); B is read down a column, "
                     + "n = " + n + " elements = " + (n * 8L) + " B apart for every step. No scratch.";
