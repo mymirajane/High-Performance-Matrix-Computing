@@ -6,7 +6,8 @@ public class Main {
             try {
                 UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
             } catch (Exception ignored) {}
-            new MatrixLabFrame().setVisible(true);
+            MatrixLabFrame frame = new MatrixLabFrame();
+            frame.setVisible(true);
         });
     }
 }

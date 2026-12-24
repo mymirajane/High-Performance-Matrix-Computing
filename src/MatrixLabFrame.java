@@ -1,6 +1,7 @@
 import java.awt.*;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
+import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -11,7 +12,7 @@ import javax.swing.*;
 import javax.swing.border.TitledBorder;
 
 public class MatrixLabFrame extends JFrame {
-    private JSpinner spinM, spinK, spinN, spinSeed, spinWarmups, spinTrials;
+    private JSpinner spinARows, spinACols, spinBRows, spinBCols, spinSeed, spinWarmups, spinTrials;
     private JComboBox<String> comboAlgo;
     private JSlider sliderBudget;
     private JLabel lblBudgetValue, lblMetrics, lblStepStatus;
@@ -37,7 +38,7 @@ public class MatrixLabFrame extends JFrame {
     public MatrixLabFrame() {
         super("Interactive Matrix Multiplication Laboratory");
         setDefaultCloseOperation(EXIT_ON_CLOSE);
-        setSize(1280, 900);
+        setSize(1280, 940);
         setLocationRelativeTo(null);
         setLayout(new BorderLayout(8, 8));
 
@@ -51,13 +52,16 @@ public class MatrixLabFrame extends JFrame {
     }
 
     private JPanel buildControlBar() {
-        // Row 1: the problem (what is multiplied).  Row 2: the strategy and the measurement protocol.
+        // Row 1: the shapes of A and B.  Row 2: the data (seed) and the timing protocol.  Row 3: the strategy and the runs.
         JPanel row1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 4));
         JPanel row2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 4));
+        JPanel row3 = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 4));
 
-        spinM = new JSpinner(new SpinnerNumberModel(3, 1, 10000, 1));
-        spinK = new JSpinner(new SpinnerNumberModel(4, 1, 10000, 1));
-        spinN = new JSpinner(new SpinnerNumberModel(3, 1, 10000, 1));
+        spinARows = new JSpinner(new SpinnerNumberModel(3, 1, 10000, 1));
+        spinACols = new JSpinner(new SpinnerNumberModel(4, 1, 10000, 1));
+        spinBRows = new JSpinner(new SpinnerNumberModel(4, 1, 10000, 1));
+        spinBCols = new JSpinner(new SpinnerNumberModel(3, 1, 10000, 1));
+        spinBRows.setToolTipText("Must equal the columns of A (k = k'), otherwise A x B is not defined and the shapes are rejected.");
 
         spinSeed = new JSpinner(new SpinnerNumberModel(42, 0, Integer.MAX_VALUE, 1));
         spinSeed.setToolTipText("A and B are drawn from two independent streams of this seed (integers in [-9, 9]). "
@@ -71,11 +75,16 @@ public class MatrixLabFrame extends JFrame {
 
         JButton btnResize = new JButton("Set Dimensions");
         btnResize.addActionListener(e -> {
-            rebuildGrids((int) spinM.getValue(), (int) spinK.getValue(), (int) spinN.getValue());
-            fillRandomMatrices();
-            chartPanel.clearResults();
-            storagePanel.clearResults();
-            refreshStorage();
+            try {
+                validateDimensionInputs();
+                rebuildGrids((int) spinARows.getValue(), (int) spinACols.getValue(), (int) spinBCols.getValue());
+                fillRandomMatrices();
+                chartPanel.clearResults();
+                storagePanel.clearResults();
+                refreshStorage();
+            } catch (IllegalArgumentException ex) {
+                JOptionPane.showMessageDialog(this, ex.getMessage(), "Input Error", JOptionPane.ERROR_MESSAGE);
+            }
         });
 
         JButton btnRandom = new JButton("Regenerate");
@@ -121,33 +130,56 @@ public class MatrixLabFrame extends JFrame {
         btnCompareAll.setToolTipText("Runs the three algorithms one after another (never in parallel) on the same A and B.");
         btnCompareAll.addActionListener(e -> compareAllAlgorithms());
 
-        row1.add(new JLabel("Problem:"));
-        row1.add(new JLabel("m")); row1.add(spinM);
-        row1.add(new JLabel("k")); row1.add(spinK);
-        row1.add(new JLabel("n")); row1.add(spinN);
+        row1.add(new JLabel("Shapes:"));
+        row1.add(new JLabel("A rows (m):")); row1.add(spinARows);
+        row1.add(new JLabel("A columns (k):")); row1.add(spinACols);
+        row1.add(new JLabel("B rows (k'):")); row1.add(spinBRows);
+        row1.add(new JLabel("B columns (n):")); row1.add(spinBCols);
         row1.add(btnResize);
-        row1.add(new JSeparator(SwingConstants.VERTICAL));
-        row1.add(new JLabel("Seed")); row1.add(spinSeed);
-        row1.add(btnRandom);
 
-        row2.add(new JLabel("Strategy:"));
-        row2.add(new JLabel("Algorithm")); row2.add(comboAlgo);
-        row2.add(new JLabel("Scratch budget S")); row2.add(sliderBudget); row2.add(lblBudgetValue);
+        row2.add(new JLabel("Data:"));
+        row2.add(new JLabel("Seed")); row2.add(spinSeed);
+        row2.add(btnRandom);
         row2.add(new JSeparator(SwingConstants.VERTICAL));
         row2.add(new JLabel("Timing:"));
         row2.add(new JLabel("warm-up")); row2.add(spinWarmups);
         row2.add(new JLabel("trials")); row2.add(spinTrials);
-        row2.add(new JSeparator(SwingConstants.VERTICAL));
-        row2.add(btnRun);
-        row2.add(btnAnimate);
-        row2.add(btnCompareAll);
+
+        row3.add(new JLabel("Strategy:"));
+        row3.add(new JLabel("Algorithm")); row3.add(comboAlgo);
+        row3.add(new JLabel("Scratch budget S")); row3.add(sliderBudget); row3.add(lblBudgetValue);
+        row3.add(new JSeparator(SwingConstants.VERTICAL));
+        row3.add(btnRun);
+        row3.add(btnAnimate);
+        row3.add(btnCompareAll);
 
         JPanel top = new JPanel();
         top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
         top.setBorder(BorderFactory.createEtchedBorder());
         top.add(row1);
         top.add(row2);
+        top.add(row3);
         return top;
+    }
+
+    /** Commits what is typed in the four shape spinners and rejects shapes for which A x B is not defined (k != k'). */
+    private void validateDimensionInputs() {
+        try {
+            spinARows.commitEdit();
+            spinACols.commitEdit();
+            spinBRows.commitEdit();
+            spinBCols.commitEdit();
+        } catch (ParseException ex) {
+            throw new IllegalArgumentException("Enter whole-number dimensions between 1 and 10000.", ex);
+        }
+
+        int aCols = (int) spinACols.getValue();
+        int bRows = (int) spinBRows.getValue();
+        if (aCols != bRows) {
+            throw new IllegalArgumentException(String.format(
+                    "Cannot multiply these matrices: A has %d columns, but B has %d rows. "
+                            + "A's columns (k) must equal B's rows (k').", aCols, bRows));
+        }
     }
 
     private JSplitPane buildCenterWorkspace() {
@@ -316,6 +348,7 @@ public class MatrixLabFrame extends JFrame {
     }
 
     private void syncInputsFromUI() {
+        validateDimensionInputs();
         if (isHeatmapMode) return;
         for (int i = 0; i < fieldsA.length; i++) {
             for (int j = 0; j < fieldsA[0].length; j++) {
@@ -513,9 +546,10 @@ public class MatrixLabFrame extends JFrame {
     }
 
     private void setControlsEnabled(boolean enabled) {
-        spinM.setEnabled(enabled);
-        spinK.setEnabled(enabled);
-        spinN.setEnabled(enabled);
+        spinARows.setEnabled(enabled);
+        spinACols.setEnabled(enabled);
+        spinBRows.setEnabled(enabled);
+        spinBCols.setEnabled(enabled);
         comboAlgo.setEnabled(enabled);
         sliderBudget.setEnabled(enabled);
         setButtonsEnabledRecursive(getContentPane(), enabled);
