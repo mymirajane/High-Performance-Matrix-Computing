@@ -7,9 +7,8 @@ public class LiveChartPanel extends JPanel {
     private final Map<String, MatrixAlgo.RunResult> latestResults = new LinkedHashMap<>();
 
     public LiveChartPanel() {
-        setPreferredSize(new Dimension(360, 420));
-        setBackground(Color.WHITE);
-        setBorder(BorderFactory.createTitledBorder("Live Performance & Memory Charts"));
+        setPreferredSize(new Dimension(Theme.px(340), Theme.px(380)));
+        setOpaque(false);
     }
 
     public void updateResult(MatrixAlgo.RunResult res) {
@@ -25,33 +24,39 @@ public class LiveChartPanel extends JPanel {
 
     @Override
     protected void paintComponent(Graphics g) {
-        super.paintComponent(g);
-        Graphics2D g2 = (Graphics2D) g;
-        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-
+        Graphics2D g2 = Widgets.smooth(g);
         int w = getWidth();
         int h = getHeight();
-        int padX = 16;
-        int gap = 14;
-        int halfH = Math.max(80, (h - 36 - gap) / 2);
+        int gap = Theme.px(14);
+        int halfH = Math.max(80, (h - gap) / 2);
 
-        drawBarChart(g2, padX, 24, Math.max(120, w - 2 * padX), halfH, "Runtime (median of the timed trials)", true);
-        drawBarChart(g2, padX, 24 + halfH + gap, Math.max(120, w - 2 * padX), halfH, "Scratch Memory vs Budget", false);
+        drawBarChart(g2, 0, 0, Math.max(120, w), halfH, "Runtime", "median of the timed trials", true);
+        drawBarChart(g2, 0, halfH + gap, Math.max(120, w), halfH, "Scratch memory", "against the declared budget S", false);
+        g2.dispose();
     }
 
-    private void drawBarChart(Graphics2D g2, int x, int y, int w, int h, String title, boolean isRuntime) {
-        g2.setColor(new Color(248, 249, 250));
-        g2.fillRect(x, y, w, h);
-        g2.setColor(Color.LIGHT_GRAY);
-        g2.drawRect(x, y, w, h);
+    private void drawBarChart(Graphics2D g2, int x, int y, int w, int h, String title, String subtitle, boolean isRuntime) {
+        Font bold = Theme.font(0.95f, Font.BOLD), small = Theme.font(0.82f, Font.PLAIN), tiny = Theme.font(0.78f, Font.PLAIN);
+        FontMetrics fb = g2.getFontMetrics(bold), fs = g2.getFontMetrics(small), ft = g2.getFontMetrics(tiny);
 
-        g2.setColor(Color.DARK_GRAY);
-        g2.setFont(new Font("SansSerif", Font.BOLD, 12));
-        g2.drawString(title, x + 8, y + 16);
+        g2.setColor(Theme.FIELD);
+        g2.fillRoundRect(x, y, w, h, Theme.px(12), Theme.px(12));
+        g2.setColor(Theme.LINE);
+        g2.drawRoundRect(x, y, w - 1, h - 1, Theme.px(12), Theme.px(12));
+
+        int pad = Theme.px(12);
+        g2.setFont(bold);
+        g2.setColor(Theme.INK);
+        g2.drawString(title, x + pad, y + pad + fb.getAscent());
+        g2.setFont(small);
+        g2.setColor(Theme.MUTED);
+        g2.drawString(subtitle, x + pad + fb.stringWidth(title) + Theme.px(8), y + pad + fb.getAscent());
 
         if (latestResults.isEmpty()) {
-            g2.setFont(new Font("SansSerif", Font.ITALIC, 11));
-            g2.drawString("Click 'Run' or 'Compare All 3' to plot...", x + 14, y + h / 2);
+            g2.setFont(small.deriveFont(Font.ITALIC));
+            g2.setColor(Theme.FAINT);
+            String hint = "Run an algorithm, or Compare all 3, to plot.";
+            g2.drawString(hint, x + (w - g2.getFontMetrics().stringWidth(hint)) / 2, y + h / 2 + Theme.px(8));
             return;
         }
 
@@ -63,52 +68,67 @@ public class LiveChartPanel extends JPanel {
             budget = Math.max(budget, r.budgetBytes);
         }
         if (!isRuntime && budget > maxVal) maxVal = budget;
+        // When one bar dwarfs the budget (Strassen's estimate), clip it so that S and the other bars stay readable.
+        boolean clipped = !isRuntime && budget > 0 && maxVal > 3.2 * budget;
+        if (clipped) maxVal = 2.2 * budget;
 
-        int plotTop = y + 32;
-        int plotBottom = y + h - 38;
+        int plotTop = y + pad + fb.getHeight() + fs.getHeight() + ft.getHeight() + Theme.px(8);
+        int labelRows = isRuntime ? 1 : 2;
+        int plotBottom = y + h - pad - ft.getHeight() * labelRows - Theme.px(4);
         int plotH = Math.max(20, plotBottom - plotTop);
 
+        // light grid: three horizontal lines
+        g2.setColor(Theme.LINE);
+        for (int i = 0; i <= 3; i++) {
+            int gy = plotBottom - plotH * i / 3;
+            g2.drawLine(x + pad, gy, x + w - pad, gy);
+        }
+
         int count = latestResults.size();
-        int innerW = Math.max(40, w - 24);
+        int innerW = Math.max(40, w - 2 * pad);
         int slotW = innerW / Math.max(1, count);
-        int barW = Math.max(18, Math.min(64, slotW - 18));
+        int barW = Math.max(18, Math.min(Theme.px(64), slotW - Theme.px(22)));
 
-        Color[] colors = {
-            new Color(108, 117, 125), // Standard
-            new Color(13, 110, 253),  // Column Packing
-            new Color(25, 135, 84)    // Strassen
-        };
-
-        FontMetrics fm = g2.getFontMetrics(new Font("SansSerif", Font.PLAIN, 10));
         int idx = 0;
         for (MatrixAlgo.RunResult r : latestResults.values()) {
             double rawVal = isRuntime ? (r.runtimeNanos / 1_000.0) : r.scratchBytes;
             double ratio = Math.max(0.0, Math.min(1.0, rawVal / maxVal));
-            int barH = (int) Math.round(ratio * plotH);
-            int bx = x + 12 + idx * slotW + (slotW - barW) / 2;
+            int barH = rawVal <= 0 ? 0 : Math.max(3, (int) Math.round(ratio * plotH));
+            int bx = x + pad + idx * slotW + (slotW - barW) / 2;
             int by = plotBottom - barH;
 
-            Color barCol = colors[idx % colors.length];
-            g2.setColor(barCol);
-            g2.fillRect(bx, by, barW, barH);
-            g2.setColor(barCol.darker());
-            g2.drawRect(bx, by, barW, barH);
+            Color barCol = Theme.algorithmColor(r.algoName);
+            if (barH > 0) {
+                int arc = Math.min(Theme.px(8), barW / 2);
+                g2.setColor(barCol);
+                g2.fillRoundRect(bx, by, barW, barH + arc, arc, arc);              // rounded top ...
+                g2.setColor(Theme.FIELD);
+                g2.fillRect(bx - 1, plotBottom + 1, barW + 2, arc + 2);            // ... square bottom on the baseline
+                g2.setColor(Theme.LINE);
+                g2.drawLine(x + pad, plotBottom, x + w - pad, plotBottom);
+                if (clipped && rawVal > maxVal) {                                   // break mark: the bar is cut
+                    int my = by + Theme.px(14);
+                    g2.setColor(Theme.FIELD);
+                    g2.setStroke(new BasicStroke(Theme.px(4)));
+                    g2.drawLine(bx - 3, my + Theme.px(5), bx + barW + 3, my - Theme.px(5));
+                    g2.setStroke(new BasicStroke(1f));
+                }
+            }
 
-            g2.setColor(Color.BLACK);
-            g2.setFont(new Font("SansSerif", Font.PLAIN, 10));
+            boolean over = !isRuntime && r.scratchBytes > r.budgetBytes;
+            g2.setFont(tiny);
+            g2.setColor(over ? Theme.WARN : Theme.INK);
             String valStr = isRuntime ? formatMicros(rawVal) : formatBytes((long) rawVal);
-            int valW = fm.stringWidth(valStr);
-            g2.drawString(valStr, bx + (barW - valW) / 2, Math.max(y + 26, by - 4));
+            g2.drawString(valStr, bx + (barW - ft.stringWidth(valStr)) / 2, by - Theme.px(4));
 
             String shortName = shortAlgoName(r.algoName);
-            int nameW = fm.stringWidth(shortName);
-            g2.drawString(shortName, bx + (barW - nameW) / 2, plotBottom + 13);
+            g2.setColor(Theme.MUTED);
+            g2.drawString(shortName, bx + (barW - ft.stringWidth(shortName)) / 2, plotBottom + ft.getAscent() + Theme.px(4));
 
             if (!isRuntime) {
-                String errStr = String.format("err:%.1e", r.numericalError);
-                int errW = fm.stringWidth(errStr);
-                g2.setColor(new Color(180, 40, 40));
-                g2.drawString(errStr, bx + (barW - errW) / 2, plotBottom + 26);
+                String errStr = String.format("err %.0e", r.numericalError);
+                g2.setColor(r.numericalError == 0.0 ? Theme.OK : Theme.BAD);
+                g2.drawString(errStr, bx + (barW - ft.stringWidth(errStr)) / 2, plotBottom + 2 * ft.getAscent() + Theme.px(6));
             }
             idx++;
         }
@@ -116,14 +136,20 @@ public class LiveChartPanel extends JPanel {
         if (!isRuntime && budget > 0) {
             double ratio = Math.max(0.0, Math.min(1.0, (double) budget / maxVal));
             int budgetY = plotBottom - (int) Math.round(ratio * plotH);
-            g2.setColor(Color.RED);
+            g2.setColor(Theme.SCRATCH);
             Stroke old = g2.getStroke();
-            g2.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_BEVEL, 0, new float[]{4}, 0));
-            g2.drawLine(x + 8, budgetY, x + w - 8, budgetY);
+            g2.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_BEVEL, 0, new float[]{5, 4}, 0));
+            g2.drawLine(x + pad, budgetY, x + w - pad, budgetY);
             g2.setStroke(old);
-            String bLabel = "Budget: " + formatBytes(budget);
-            int bW = fm.stringWidth(bLabel);
-            g2.drawString(bLabel, x + w - bW - 10, Math.max(plotTop + 10, budgetY - 3));
+            String bLabel = "S = " + formatBytes(budget);
+            int bW = ft.stringWidth(bLabel) + Theme.px(12);
+            int bH = ft.getHeight() + Theme.px(2);
+            int bx = x + pad, byy = Math.max(plotTop, budgetY - bH - Theme.px(3));
+            g2.setColor(new Color(0xFFEDD9));
+            g2.fillRoundRect(bx, byy, bW, bH, bH, bH);
+            g2.setColor(new Color(0xB84E00));
+            g2.setFont(tiny);
+            g2.drawString(bLabel, bx + Theme.px(6), byy + ft.getAscent() + 1);
         }
     }
 
